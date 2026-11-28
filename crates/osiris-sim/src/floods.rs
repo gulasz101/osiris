@@ -15,6 +15,7 @@
 //! sealed-basin fertility bonus features (those are optional gameplay-enhancement flags in
 //! the reimplementation, not baseline behaviour).
 
+use crate::buildings::BuildingId;
 use crate::grid::Grid;
 use crate::map::{Map, terrain};
 use crate::world::World;
@@ -521,12 +522,9 @@ impl World {
     }
 
     fn flood_tile(&mut self, x: i32, y: i32, flooding: bool, row: i32) {
-        // Buildings (floodplain farms) are never turned into water tiles; `is_flooded`
-        // reports they're underwater regardless, and farms.rs handles their own state via
-        // the Imminent/Farmable hooks.
         let mut is_building = self.map.terrain_is(x, y, terrain::BUILDING);
-        // Osiris's anger: the flood destroys the farms it reaches.
         let farm = self.map.building.at_or(x, y, 0);
+        // Osiris's anger: the flood destroys the farms it reaches.
         if flooding && is_building && self.religion.osiris_flood_destroys != 0 && self.is_floodplain_farm(farm) {
             self.religion.osiris_flood_destroys = 2;
             let tiles: Vec<(i32, i32)> = self.buildings.get(farm).map(|b| b.tiles().collect()).unwrap_or_default();
@@ -538,6 +536,12 @@ impl World {
                     self.flood_tile(tx, ty, true, r);
                 }
             }
+        }
+        // The Nile covers a floodplain farm whole: it stops being a building on the
+        // map and its labor is spent until the water has gone.
+        if flooding && self.is_floodplain_farm(farm) {
+            self.submerge_farm(farm);
+            is_building = self.map.terrain_is(x, y, terrain::BUILDING);
         }
         if flooding {
             if !is_building {
@@ -560,10 +564,57 @@ impl World {
                 if t & terrain::SUBMERGED_ROAD != 0 { (t & !terrain::SUBMERGED_ROAD) | terrain::ROAD } else { t }
             });
             self.redraw_after_flood(x, y, false);
+            // A farm that was under the water comes back once none of its tiles is
+            // flooded any more.
+            if let Some(farm) = self.submerged_farm_at(x, y)
+                && self.buildings.get(farm).is_some_and(|b| b.tiles().all(|(tx, ty)| !self.is_flooded(tx, ty)))
+            {
+                self.restore_farm(farm);
+            }
         } else {
             // Ditches come back out of the water, and those beside open into it or not.
             self.ditch_images_in(x - 1, y - 1, x + 1, y + 1);
         }
+    }
+
+    /// Puts a floodplain farm under the water: its footprint leaves the map (the water
+    /// shows over it, nobody owns its tiles) and its labor is spent. The building stays
+    /// in the world, out of sight, so it can come back when the flood has gone.
+    fn submerge_farm(&mut self, farm: BuildingId) {
+        let Some(b) = self.buildings.get(farm) else { return };
+        if b.submerged {
+            return;
+        }
+        let tiles: Vec<(i32, i32)> = b.tiles().collect();
+        for (x, y) in tiles {
+            self.map.terrain.update(x, y, |t| t & !(terrain::BUILDING | terrain::WALKABLE_BUILDING));
+            self.map.building.set(x, y, 0);
+        }
+        if let Some(b) = self.buildings.get_mut(farm) {
+            b.submerged = true;
+            b.labor_days = 0;
+            b.workers = 0;
+        }
+    }
+
+    /// A submerged farm with a tile at `(x, y)`, if there is one.
+    fn submerged_farm_at(&self, x: i32, y: i32) -> Option<BuildingId> {
+        self.buildings.iter().find(|b| b.submerged && b.tiles().any(|(tx, ty)| tx == x && ty == y)).map(|b| b.id)
+    }
+
+    /// Brings a floodplain farm back onto the dry map, its footprint a building again.
+    fn restore_farm(&mut self, farm: BuildingId) {
+        let Some((x, y, size, image, tiles)) = self.buildings.get(farm).map(|b| (b.x, b.y, b.size, b.image, b.tiles().collect::<Vec<_>>())) else { return };
+        for &(tx, ty) in &tiles {
+            self.map.terrain.update(tx, ty, |t| (t & !(terrain::WATER | terrain::DEEPWATER)) | terrain::BUILDING);
+            self.map.building.set(tx, ty, farm);
+        }
+        self.map.set_footprint(x, y, size, image);
+        if let Some(b) = self.buildings.get_mut(farm) {
+            b.submerged = false;
+        }
+        crate::terrain_images::refresh_grass(&mut self.map, &self.defs, x - 6, y - 6, x + size + 5, y + size + 5);
+        self.refresh_road_access(farm);
     }
 
     /// Redraws the land, water, roads and ditches around a tile the flood just rose

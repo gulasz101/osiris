@@ -69,7 +69,7 @@ impl World {
 
     pub fn is_floodplain_farm(&self, id: BuildingId) -> bool {
         let Some(b) = self.buildings.get(id) else { return false };
-        self.is_farm(b.kind) && self.map.terrain_is(b.x, b.y, terrain::FLOODPLAIN)
+        !b.submerged && self.is_farm(b.kind) && self.map.terrain_is(b.x, b.y, terrain::FLOODPLAIN)
     }
 
     /// A farm's fertility: its tiles' average plus 2, and irrigation's bonus, at most 99.
@@ -450,10 +450,15 @@ impl World {
                     self.figures.get_mut(fid).expect("present").dead = true;
                     return;
                 }
-                let full = self.buildings.get(farm).map_or(0, |b| self.workers_needed(b.kind));
-                if let Some(b) = self.buildings.get_mut(farm) {
-                    b.workers = full;
-                    b.labor_days = LABOR_DAYS;
+                // A farm under the flood's water takes no workers: the peasant turns
+                // round and goes home without starting its work. The farm comes back
+                // when the water has gone, and another peasant may tend it then.
+                if !self.buildings.get(farm).is_some_and(|b| b.submerged) {
+                    let full = self.buildings.get(farm).map_or(0, |b| self.workers_needed(b.kind));
+                    if let Some(b) = self.buildings.get_mut(farm) {
+                        b.workers = full;
+                        b.labor_days = LABOR_DAYS;
+                    }
                 }
                 let back = self.buildings.get(home).and_then(|b| b.road);
                 let map = &self.map;

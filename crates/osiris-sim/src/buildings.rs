@@ -95,6 +95,10 @@ pub struct Building {
     /// Days of peasant labor left on a floodplain farm.
     #[serde(default)]
     pub labor_days: i32,
+    /// A floodplain farm the Nile has covered: its tiles are water and it is off the
+    /// map until the flood has gone.
+    #[serde(default)]
+    pub submerged: bool,
     /// Direction the next roaming walker sets off in; rotates by a quarter turn per walker.
     #[serde(default)]
     pub roam_dir: u8,

@@ -45,6 +45,7 @@ pub mod temple_complex;
 pub mod terrain_images;
 pub mod navy;
 pub mod notices;
+pub mod palace;
 pub mod people;
 pub mod placement;
 pub mod plagues;

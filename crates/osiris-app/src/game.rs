@@ -4,6 +4,7 @@ use crate::lang::{n_, tr, trf};
 use crate::city_view::{self, CityView, Highlight, Overlay, Sprite};
 use crate::message_list::MessageList;
 use crate::overlay::{Overlay as View, OverlayImages};
+use crate::palace_tooltip;
 use crate::top_menu::{MenuAction, TopMenu};
 use crate::rules_panel::{RulesClick, RulesPanel};
 use crate::sidebar::{self, Button, Category, Click, MenuItem, Sidebar, SidebarImages, SidebarState};
@@ -137,6 +138,9 @@ pub struct Game {
     text: Arc<TextTable>,
     entries: Vec<Entry>,
     hover: Option<(i32, i32)>,
+    /// The building under the mouse and the instant the mouse came to rest on it,
+    /// for the city stats tooltip (palace_tooltip.rs).
+    palace_hover: Option<(u32, web_time::Instant)>,
     cursor: [f32; 2],
     pub(crate) drag_start: Option<(i32, i32)>,
     accumulator: f32,
@@ -289,6 +293,7 @@ impl Game {
             text,
             entries: Vec::new(),
             hover: None,
+            palace_hover: None,
             cursor: [0.0, 0.0],
             drag_start: None,
             accumulator: 0.0,
@@ -687,6 +692,25 @@ impl Game {
     }
 
     pub fn set_cursor(&mut self, r: &Renderer, screen: [f32; 2]) {
+        self.set_cursor_impl(r, screen);
+        self.rest_on_hovered_building();
+    }
+
+    /// Keeps the instant the mouse came to rest on the building under it, for the
+    /// palace tooltip: the same building keeps its instant, a new one starts the wait
+    /// again, and no building at all clears it.
+    fn rest_on_hovered_building(&mut self) {
+        let Some((x, y)) = self.hover else {
+            self.palace_hover = None;
+            return;
+        };
+        let id = self.world.map.building.at_or(x, y, 0);
+        let at = web_time::Instant::now();
+        let since = self.palace_hover.filter(|&(held, _)| held == id).map_or(at, |(_, since)| since);
+        self.palace_hover = Some((id, since));
+    }
+
+    fn set_cursor_impl(&mut self, r: &Renderer, screen: [f32; 2]) {
         self.cursor = screen;
         if let Some(b) = &mut self.review {
             b.hover(r.screen, screen);
@@ -2041,6 +2065,17 @@ impl Game {
             r.set_clip(None);
         }
         self.sidebar.draw_tooltip(r, &state);
+        // Resting the mouse on a palace shows the city's stats beside it, as the
+        // original does after 150 ms.
+        if let (Some((x, y)), Some((id, since))) = (self.hover, self.palace_hover) {
+            if since.elapsed().as_millis() >= 150 && self.world.map.building.at_or(x, y, 0) == id {
+                if let Some(stats) = self.world.palace_stats_at(x, y) {
+                    let rows = palace_tooltip::rows(&stats, &self.text);
+                    let rect = palace_tooltip::place(self.cursor, r.screen, rows.len());
+                    palace_tooltip::draw(r, rect, &rows);
+                }
+            }
+        }
         let tool = match self.tool {
             Tool::None => String::new(),
             Tool::Road => self.building_name(5),

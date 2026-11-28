@@ -36,6 +36,7 @@ mod minimap;
 mod motion;
 mod movie;
 mod overlay;
+mod palace_tooltip;
 mod mission_brief;
 mod progress;
 mod recording;

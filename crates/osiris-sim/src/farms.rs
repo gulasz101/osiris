@@ -348,6 +348,10 @@ impl World {
     }
 
     pub(crate) fn update_peasant(&mut self, fid: u32) {
+        // A peasant the flood catches drowns like any other walker.
+        if self.drown_in_flood(fid) {
+            return;
+        }
         if self.figures.get(fid).is_some_and(|f| matches!(f.action, 5 | 6)) {
             self.update_lamp_carrier(fid);
             return;

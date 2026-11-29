@@ -1,7 +1,7 @@
 //! Migration: immigrants walking in to houses with room, emigrants leaving.
 
 use crate::buildings::{BuildingId, kind};
-use crate::figures::{Step, Travel};
+use crate::figures::{FigureId, Step, Travel};
 use crate::world::World;
 
 pub mod figure_kind {
@@ -301,8 +301,78 @@ impl World {
         self.set_building_image(id, image);
     }
 
+    /// Drowns `fid` when the flood has caught it where it stands: it drops its route
+    /// and dies, and the city counts one person fewer. Returns whether it drowned.
+    ///
+    /// The water does not kill on the instant it arrives. The flood covers its tiles at
+    /// the top of a tick, before the figures are handled, and the tile image and the
+    /// road under a walker change with it; a walker caught there stands in the water
+    /// for one tick before it goes under, which also gives a walker on foot the one tick
+    /// the original's walk code has to step off the tile it was leaving.
+    pub(crate) fn drown_in_flood(&mut self, fid: FigureId) -> bool {
+        let map = &self.map;
+        let Some(f) = self.figures.get_mut(fid) else { return false };
+        if f.dead {
+            return false;
+        }
+        if !f.drowns(map) {
+            f.wet = 0;
+            return false;
+        }
+        f.wet = f.wet.saturating_add(1);
+        if f.wet < 2 {
+            return false;
+        }
+        f.route.clear();
+        f.moving = false;
+        f.dead = true;
+        let (kind, home) = (f.kind, f.home);
+        // The city's own people are counted; a wild beast is not.
+        if !crate::animals::is_animal(kind) && !crate::predators::is_predator(kind) {
+            self.take_one_person(home);
+        }
+        true
+    }
+
+    /// Takes one person out of the city for a walker the flood drowned: from `home`
+    /// when it is a house with people in it, otherwise from the humblest house that
+    /// has people, in the order `create_emigrants` picks them. A house emptied by it
+    /// becomes a vacant lot. The city's count goes down by one either way, so a walker
+    /// whose home is not a house still leaves the population.
+    fn take_one_person(&mut self, home: BuildingId) {
+        let mut house = self
+            .buildings
+            .get(home)
+            .filter(|b| b.house.as_ref().is_some_and(|h| h.population > 0))
+            .map(|b| b.id);
+        if house.is_none() {
+            'homes: for level in 0..=9u8 {
+                for b in self.buildings.iter() {
+                    if b.house.as_ref().is_some_and(|h| h.level == level && h.population > 0) {
+                        house = Some(b.id);
+                        break 'homes;
+                    }
+                }
+            }
+        }
+        let emptied = house.and_then(|id| {
+            let b = self.buildings.get_mut(id)?;
+            let h = b.house.as_mut()?;
+            h.population -= 1;
+            Some((id, h.population <= 0))
+        });
+        self.population = (self.population - 1).max(0);
+        self.census.remove(&self.rng, 1);
+        if let Some((id, true)) = emptied {
+            self.make_vacant_lot(id);
+        }
+    }
+
     /// Per-tick behaviour of migrants.
     pub(crate) fn update_migrant(&mut self, fid: u32) {
+        if self.drown_in_flood(fid) {
+            return;
+        }
         let map = &self.map;
         let Some(f) = self.figures.get_mut(fid) else { return };
         match f.kind {

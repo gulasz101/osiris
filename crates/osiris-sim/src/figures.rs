@@ -125,6 +125,11 @@ pub struct Figure {
     /// Tile centres reached this tick, for the traffic tally.
     #[serde(skip)]
     pub centres: u8,
+    /// Ticks this figure has stood in the flood's open water. The water does not kill
+    /// on the instant it arrives, since the flood covers its tiles before the figures
+    /// are handled: the walker it has caught drowns on the second tick.
+    #[serde(default)]
+    pub wet: u8,
     /// Up on a pyramid or mastaba: the block he stands on or is heading for.
     #[serde(default)]
     pub perch: Option<crate::pyramids::Perch>,
@@ -199,6 +204,7 @@ impl Figure {
             resume: 0,
             look: 0,
             centres: 0,
+            wet: 0,
             perch: None,
             link: 0,
             yard: 0,
@@ -611,6 +617,19 @@ impl Figure {
                 false
             }
         }
+    }
+
+    /// Whether the water drowns this figure where it stands: one that cannot travel on
+    /// water, on an open water tile that no road crosses. A road over the water is a
+    /// ferry crossing or a bridge, and carries a walker dry, while the flood turns a
+    /// flooded road into `SUBMERGED_ROAD`, so the walker it catches there drowns. This
+    /// is the original's rule for a figure on open water (`figure/action.cpp`); the
+    /// enemy that wades and the boat on the water are not touched.
+    pub fn drowns(&self, map: &Map) -> bool {
+        let t = map.terrain.at_or(self.x, self.y, 0);
+        matches!(self.travel, Travel::Roads | Travel::Land | Travel::PreferRoads | Travel::Any)
+            && t & terrain::WATER != 0
+            && t & (terrain::ROAD | terrain::FERRY_ROUTE | terrain::BRIDGE) == 0
     }
 
     /// Advances along the route by `speed` movement ticks.

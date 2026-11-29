@@ -646,6 +646,10 @@ impl World {
     }
 
     pub(crate) fn update_roamer(&mut self, fid: u32) {
+        // The flood drowns a walker it catches before it walks another step.
+        if self.drown_in_flood(fid) {
+            return;
+        }
         let Some(f) = self.figures.get(fid) else { return };
         let (kind, home, act) = (f.kind, f.home, f.action);
         // Constables stand and fight invaders who come at them.

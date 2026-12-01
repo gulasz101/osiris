@@ -572,11 +572,13 @@ impl World {
     }
 
     /// Back to his rounds after a fire: a fireman who has put one out does not stand
-    /// on the ashes, and one whose fire went out without him goes on roaming too.
+    /// on the ashes, and one whose fire went out without him goes on roaming too. He
+    /// fought it from the road, so he is back on road travel for the walk home.
     fn leave_fire(&mut self, fid: FigureId) {
         let roam = self.max_roam(figure_kind::FIREMAN);
         let Some(f) = self.figures.get_mut(fid) else { return };
         f.target = 0;
+        f.travel = Travel::Roads;
         f.action = action::ROAMING;
         f.roam_left = roam;
         f.roam_out = false;
@@ -796,10 +798,14 @@ impl World {
             }
             action::FIRE_FIGHTING => self.fight_fire(fid),
             _ => {
-                // Walking home, he still serves at each tile.
+                // Walking home, he still serves at each tile, and a fireman stops for a
+                // burning ruin he passes on the way.
                 let (x, y, moving) = self.figures.get(fid).map(|f| (f.x, f.y, f.moving)).unwrap_or_default();
                 if !moving {
                     self.provide_service(kind, home, x, y);
+                    if kind == figure_kind::FIREMAN && self.send_to_fire(fid) {
+                        return;
+                    }
                 }
                 let map = &self.map;
                 let Some(f) = self.figures.get_mut(fid) else { return };

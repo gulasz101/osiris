@@ -17,6 +17,10 @@ const RUIN_AGE: i32 = 33;
 /// Tiles from his firehouse that a fireman goes to put a fire out in: the house
 /// covers the ground within this of its own tile, so a fire past it keeps burning.
 pub const FIRE_REACH: i32 = 25;
+/// Tiles from a burning ruin that a fireman will walk to the nearest road for: a ruin
+/// with no road touching it still goes out when a road passes within this, because he
+/// fights the fire from that road.
+const FIRE_ROAD_REACH: i32 = 2;
 /// Monuments and tombs fire never spreads to.
 const FIRE_SPREAD_EXEMPT: [u16; 17] = [183, 207, 210, 213, 215, 218, 219, 220, 222, 225, 227, 228, 229, 230, 234, 235, 236];
 
@@ -141,8 +145,9 @@ impl World {
     }
 
     /// The nearest burning ruin within the reach of the firehouse at `home` that no
-    /// other fireman is already going to, with the road tile beside it to walk to.
-    /// The first nearest on a tie.
+    /// other fireman is already going to, with the road tile to walk to: the road
+    /// touching it, or the nearest road within `FIRE_ROAD_REACH` of it when none does,
+    /// so a ruin off the road is reached too. The first nearest on a tie.
     pub(crate) fn fire_within(&self, home: BuildingId, fireman: FigureId) -> Option<(BuildingId, (i32, i32))> {
         let house = self.buildings.get(home)?;
         let (hx, hy) = (house.x, house.y);
@@ -157,7 +162,8 @@ impl World {
             .filter(|b| b.kind == kind::BURNING_RUIN && !claimed.contains(&b.id))
             .filter_map(|b| {
                 let d = (b.x - hx).abs().max((b.y - hy).abs());
-                (d <= FIRE_REACH).then_some((d, b.id, b.road?))
+                let road = b.road.or_else(|| crate::buildings::road_within(&self.map, b.x, b.y, 1, FIRE_ROAD_REACH))?;
+                (d <= FIRE_REACH).then_some((d, b.id, road))
             })
             .min_by_key(|&(d, id, _)| (d, id))
             .map(|(_, id, road)| (id, road))

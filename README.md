@@ -13,14 +13,11 @@ GPU texture atlases and draws the city in a few batched calls.
 
 ## Download
 
-| | Latest release | Snapshot (every commit) |
-|---|---|---|
-| macOS (Apple Silicon) | [osiris-macos-arm64.zip](../../releases/latest/download/osiris-macos-arm64.zip) | [osiris-macos-arm64.zip](../../releases/download/snapshot/osiris-macos-arm64.zip) |
-| Windows x64 | [osiris-windows-x64.zip](../../releases/latest/download/osiris-windows-x64.zip) | [osiris-windows-x64.zip](../../releases/download/snapshot/osiris-windows-x64.zip) |
-| Linux x64 | [osiris-linux-x64.tar.gz](../../releases/latest/download/osiris-linux-x64.tar.gz) | [osiris-linux-x64.tar.gz](../../releases/download/snapshot/osiris-linux-x64.tar.gz) |
-
-All versions are on the [releases page](../../releases). You also need the original
-game data; see [Playing](#playing).
+There is nothing to download: Osiris runs in your browser at
+[https://gulasz101.github.io/osiris/](https://gulasz101.github.io/osiris/). Choose your own
+Pharaoh + Cleopatra folder there and it plays in the page; the files stay on your computer
+(nothing is uploaded). This fork ships only the browser build, so there are no desktop
+archives and no snapshot build. The [releases page](../../releases) holds the version tags.
 
 ## Status
 
@@ -111,10 +108,9 @@ To keep a second language beside the first, copy that edition's `Pharaoh_Text.*`
 (`Deutsch/`, say) and pick the language under Options (or on the main menu). Osiris's
 own menus and messages come in English, German, French, Spanish and Italian.
 
-Builds for macOS (Apple Silicon), Windows and Linux are linked under
-[Download](#download). They are unsigned.
-On macOS, right-click `Osiris.app` and choose Open the first time. On Windows,
-SmartScreen warns about an unrecognised app: click More info, then Run anyway.
+There are no desktop builds to download: Osiris runs in your browser at
+[https://gulasz101.github.io/osiris/](https://gulasz101.github.io/osiris/), where you pick
+the Pharaoh folder yourself and nothing is uploaded.
 
 ## Play in the browser
 

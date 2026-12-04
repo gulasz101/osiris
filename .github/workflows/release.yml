@@ -1,5 +1,6 @@
-# Pushing a version tag (v0.1.0, v0.2.0, ...) builds Osiris for macOS, Windows and
-# Linux and publishes them as that version's release. No game data is built or shipped.
+# Pushing a version tag (v2026.12.1, ...) publishes that release on GitHub.
+# The game is the browser build at https://gulasz101.github.io/osiris/ : no desktop
+# build is made here and no files are attached to the release.
 name: release
 
 on:
@@ -10,24 +11,16 @@ permissions:
   contents: write
 
 jobs:
-  build:
-    uses: ./.github/workflows/build.yml
-
   release:
-    needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-          merge-multiple: true
       - name: Publish the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "$GITHUB_REF_NAME" artifacts/* \
+          gh release create "$GITHUB_REF_NAME" \
             --verify-tag \
-            --title "Osiris ${GITHUB_REF_NAME#v}" \
+            --title "Osiris web ${GITHUB_REF_NAME#v}" \
             --generate-notes \
-            --notes "You need your own copy of Pharaoh's game data: put its PharaohData folder next to the app (see the README). Downloads: macOS (Apple Silicon) .zip, Windows x64 .zip, Linux x64 .tar.gz."
+            --notes "Play it at https://gulasz101.github.io/osiris/ . You need your own Pharaoh game folder; nothing is uploaded."

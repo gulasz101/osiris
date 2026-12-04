@@ -477,9 +477,14 @@ impl World {
         }
     }
 
-    /// The crop images to draw over a farm: (tile index, image id).
+    /// The crop images to draw over a farm: (tile index, image id). A farm with the
+    /// flood over any of its ground draws none, and its farmer with them: the original
+    /// returns from its draw before the crops while the water hides the farm.
     pub fn crop_overlays(&self, id: BuildingId) -> Vec<(usize, u32)> {
         let Some(b) = self.buildings.get(id) else { return vec![] };
+        if b.submerged || b.tiles().any(|(x, y)| self.is_flooded(x, y)) {
+            return vec![];
+        }
         let Some(crops) = self.defs.building(b.kind).and_then(|d| d.anims.get("crops")).map(|a| a.image) else {
             return vec![];
         };

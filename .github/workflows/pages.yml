@@ -2,6 +2,8 @@ name: pages
 on:
   push:
     branches: [main]
+    # A release tag redeploys the page so its version name (git describe) is the new tag.
+    tags: ['v*']
   workflow_dispatch:
 permissions:
   contents: read
@@ -13,6 +15,9 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Full history and tags: scripts/pages-site.sh reads the version with git describe.
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown

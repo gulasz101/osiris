@@ -142,11 +142,13 @@ globalThis.addEventListener("unhandledrejection", (event) => {
     crash.panic("promise", event.reason);
 });
 
+// The record the last visit left behind: after a freeze or a panic it is offered here. Read
+// it before `start`, which writes this visit's new session over the same key: the previous
+// record would be gone otherwise. A clean exit has none.
+const previousCrash = lastSession(pageStorage());
+
 crash.start(crashState());
 
-// The record the last visit left behind: after a freeze or a panic it is offered here,
-// before this visit fills the record with its own. A clean exit has none.
-const previousCrash = lastSession(pageStorage());
 if (previousCrash) {
     const offered = offerReport(previousCrash, { delay: 1000 });
     if (offered) console.log("osiris web: offered the crash report " + offered.name);

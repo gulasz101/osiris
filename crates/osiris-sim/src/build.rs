@@ -6,6 +6,17 @@ use crate::world::{Outcome, World};
 
 /// The original's warning 19:74, for a building placed with no groundwater under it.
 pub const NEEDS_GROUNDWATER: &str = "This structure needs groundwater. Build on a grassy area.";
+/// The plaza's build tool needs a paved road under it, as in the original.
+pub const PLAZA_NEEDS_PAVED_ROAD: &str = "A plaza must be built on a paved road";
+/// The original's Plaza, building type 38 in `data/buildings.toml`. It is a road mark and
+/// never a building: the tool paints the plaza bit on the paved road tiles it covers.
+pub const PLAZA: u16 = 38;
+
+/// Whether build tool `k` marks the ground rather than placing a building: the plaza,
+/// which marks paved road, and the garden, which marks cleared ground.
+pub fn is_mark(k: u16) -> bool {
+    k == PLAZA || k == kind::GARDENS
+}
 
 impl World {
     pub fn size_of(&self, k: u16) -> i32 {
@@ -180,7 +191,7 @@ impl World {
         if crate::defenses::is_wall(k) {
             return self.wall_sites(x, y, x1, y1);
         }
-        if k == kind::VACANT_LOT {
+        if k == kind::VACANT_LOT || is_mark(k) {
             let mut v = Vec::new();
             for yy in y.min(y1)..=y.max(y1) {
                 for xx in x.min(x1)..=x.max(x1) {
@@ -199,6 +210,9 @@ impl World {
         }
         if k == crate::irrigation::DITCH {
             return self.build_ditch((x, y), (x1, y1), measure);
+        }
+        if is_mark(k) {
+            return self.build_marks(k, x, y, x1, y1, measure);
         }
         let sites = self.build_sites(k, x, y, x1, y1);
         let ok: Vec<(i32, i32)> = sites.iter().copied().filter(|&(sx, sy)| self.can_place(k, sx, sy).is_ok()).collect();
@@ -232,6 +246,76 @@ impl World {
             self.create_building(k, sx, sy);
         }
         Outcome::Done { items, cost }
+    }
+
+    /// Whether mark tool `k` can mark the tile at `(x, y)`: a plaza marks a paved road
+    /// tile, a garden marks cleared ground. Neither ever owns a building.
+    pub fn can_mark(&self, k: u16, x: i32, y: i32) -> Result<(), &'static str> {
+        self.defs.building(k).ok_or("Unknown building")?;
+        if !self.is_allowed(k) {
+            return Err("Not available yet");
+        }
+        if k == PLAZA {
+            return if self.is_paved_road(x, y) { Ok(()) } else { Err(PLAZA_NEEDS_PAVED_ROAD) };
+        }
+        if !self.map.contains(x, y) {
+            return Err("Outside the map");
+        }
+        self.footprint_tile_problem(k, x, y).map_or(Ok(()), Err)
+    }
+
+    /// Whether the road tile at `(x, y)` is paved, as `TileRules::road_image` draws one:
+    /// a road not built over, and not on the floodplain or its banks or in the water,
+    /// where the desirability is above 4, or above 0 within a fountain's range.
+    fn is_paved_road(&self, x: i32, y: i32) -> bool {
+        if !self.map.contains(x, y) || self.map.building.at_or(x, y, 0) != 0 {
+            return false;
+        }
+        if !self.map.terrain_is(x, y, terrain::ROAD) || self.map.terrain_is(x, y, terrain::BUILDING | terrain::WATER | terrain::FLOODPLAIN) {
+            return false;
+        }
+        let desirability = self.desirability.at_or(x, y, 0) as i32;
+        desirability > 4 || (desirability > 0 && self.map.terrain_is(x, y, terrain::FOUNTAIN_RANGE))
+    }
+
+    /// Places a mark tool's marks over the tiles of the drag it can take, charging for
+    /// those tiles only. A drag with no tile to mark is refused, and charges nothing.
+    fn build_marks(&mut self, k: u16, x: i32, y: i32, x1: i32, y1: i32, measure: bool) -> Outcome {
+        let sites = self.build_sites(k, x, y, x1, y1);
+        let marked: Vec<(i32, i32)> = sites.iter().copied().filter(|&(sx, sy)| self.can_mark(k, sx, sy).is_ok()).collect();
+        if marked.is_empty() {
+            let reason = sites
+                .first()
+                .and_then(|&(sx, sy)| self.can_mark(k, sx, sy).err())
+                .unwrap_or("Can't build there");
+            return Outcome::Invalid(reason);
+        }
+        let items = marked.len() as i32;
+        let cost = self.cost_of(k as usize) * items;
+        if measure {
+            return Outcome::Done { items, cost };
+        }
+        if self.out_of_money() {
+            return Outcome::NotEnoughMoney;
+        }
+        self.treasury -= cost;
+        self.finance.this_year.construction += cost;
+        for (sx, sy) in marked {
+            self.mark(k, sx, sy);
+        }
+        Outcome::Done { items, cost }
+    }
+
+    /// Marks the ground at `(x, y)`: the plaza bit (0x80) on a road tile, which keeps
+    /// its road, or garden ground, which gets no building either.
+    fn mark(&mut self, k: u16, x: i32, y: i32) {
+        if k == PLAZA {
+            self.map.bitfields.update(x, y, |b| b | 0x80);
+            crate::terrain_images::refresh_plazas(&mut self.map, &self.defs, x, y, x, y);
+        } else {
+            self.map.terrain.update(x, y, |t| (t & !(terrain::TREE | terrain::SHRUB)) | terrain::GARDEN);
+            crate::terrain_images::refresh_gardens(&mut self.map, &self.defs, x, y, x, y);
+        }
     }
 
     /// Adds a building without charging for it.
@@ -387,6 +471,26 @@ impl World {
         let d = self.defs.building(k).filter(|d| d.has_flag("is_statue"))?;
         let looks = &d.variants;
         (!looks.is_empty()).then(|| looks[self.statue_variant as usize % looks.len()] + (self.statue_facing % 4) as u32)
+    }
+
+    /// A garden building of an older saved game becomes ground marks on load: the
+    /// original keeps gardens in the terrain, its Gardens tool marking the ground, so a
+    /// saved game that still holds garden buildings gets them turned into marks.
+    pub(crate) fn upgrade_gardens(&mut self) {
+        let gardens: Vec<BuildingId> = self.buildings.iter().filter(|b| b.kind == kind::GARDENS).map(|b| b.id).collect();
+        for id in gardens {
+            let Some(b) = self.buildings.get(id) else { continue };
+            let tiles: Vec<(i32, i32)> = b.tiles().collect();
+            self.demolish(id);
+            for &(x, y) in &tiles {
+                self.map.terrain.update(x, y, |t| (t & !terrain::BUILDING) | terrain::GARDEN);
+                self.map.building.set(x, y, 0);
+            }
+            if !tiles.is_empty() {
+                let (x0, y0, x1, y1) = crate::world::bounds(&tiles);
+                crate::terrain_images::refresh_gardens(&mut self.map, &self.defs, x0, y0, x1, y1);
+            }
+        }
     }
 
     /// Games saved before statues had images kept them imageless (drawn black); give

@@ -671,28 +671,36 @@ impl<'a> Pass<'a> {
         });
     }
 
+    /// Whether `(x, y)` is garden ground the pass draws.
+    fn is_garden(map: &Map, x: i32, y: i32) -> bool {
+        Self::t(map, x, y) & terrain::GARDEN != 0 && Self::t(map, x, y) & (terrain::ELEVATION | terrain::ACCESS_RAMP) == 0
+    }
+
+    /// Draws garden tile `(x, y)` afresh, from the biggest garden block it starts: one
+    /// 3x3 or 2x2 garden image over the block, single tiles side by side otherwise.
+    fn garden(&mut self, map: &mut Map, x: i32, y: i32) {
+        if !Self::is_garden(map, x, y) || map.images.at_or(x, y, 1) != 0 {
+            return;
+        }
+        let base = self.defs.terrain.garden;
+        let r = Self::random(map, x, y);
+        if Self::block_of(map, x, y, 3, terrain::GARDEN) {
+            self.put_footprint(map, x, y, 3, base + 7);
+        } else if Self::block_of(map, x, y, 2, terrain::GARDEN) {
+            self.put_footprint(map, x, y, 2, base + [6, 6, 5, 4][(r & 3) as usize]);
+        } else {
+            let pattern = if y & 1 == 0 { [0, 1, 0, 1] } else { [2, 3, 2, 3] };
+            self.put(map, x, y, base + pattern[(x & 3) as usize]);
+        }
+    }
+
     fn gardens(&mut self, map: &mut Map) {
-        let is_garden = |map: &Map, x, y| Self::t(map, x, y) & terrain::GARDEN != 0 && Self::t(map, x, y) & (terrain::ELEVATION | terrain::ACCESS_RAMP) == 0;
         self.each_shown_tile(map, |_, map, x, y| {
-            if is_garden(map, x, y) {
+            if Self::is_garden(map, x, y) {
                 map.set_single_image(x, y, 0);
             }
         });
-        self.each_shown_tile(map, |p, map, x, y| {
-            if !is_garden(map, x, y) || map.images.at_or(x, y, 1) != 0 {
-                return;
-            }
-            let base = p.defs.terrain.garden;
-            let r = Self::random(map, x, y);
-            if Self::block_of(map, x, y, 3, terrain::GARDEN) {
-                p.put_footprint(map, x, y, 3, base + 7);
-            } else if Self::block_of(map, x, y, 2, terrain::GARDEN) {
-                p.put_footprint(map, x, y, 2, base + [6, 6, 5, 4][(r & 3) as usize]);
-            } else {
-                let pattern = if y & 1 == 0 { [0, 1, 0, 1] } else { [2, 3, 2, 3] };
-                p.put(map, x, y, base + pattern[(x & 3) as usize]);
-            }
-        });
+        self.each_shown_tile(map, |p, map, x, y| p.garden(map, x, y));
     }
 
     /// Grass level from the moisture byte (0-12), or 0x80 plus the edge image of land
@@ -1074,45 +1082,83 @@ impl<'a> Pass<'a> {
         }
     }
 
+    /// Whether `(x, y)` is a plaza: a road tile with the plaza mark (0x80) and nothing
+    /// built on it.
+    fn is_plaza(map: &Map, x: i32, y: i32) -> bool {
+        Self::t(map, x, y) & terrain::ROAD != 0 && map.bitfields.at_or(x, y, 0) & 0x80 != 0 && map.building.at_or(x, y, 0) == 0
+    }
+
+    /// Draws plaza tile `(x, y)` afresh: one 2x2 plaza image where its block fills up,
+    /// a single plaza image otherwise.
+    fn plaza(&mut self, map: &mut Map, x: i32, y: i32) {
+        if !Self::is_plaza(map, x, y) || map.images.at_or(x, y, 1) != 0 {
+            return;
+        }
+        let base = self.defs.terrain.plaza;
+        let score: i32 = [(1, 0), (0, 1), (1, 1)]
+            .iter()
+            .map(|&(dx, dy)| {
+                let (nx, ny) = (x + dx, y + dy);
+                let n = Self::t(map, nx, ny);
+                (n & terrain::ROAD != 0) as i32
+                    - (map.bitfields.at_or(nx, ny, 0) & 0x80 == 0) as i32
+                    - (n & terrain::WATER != 0) as i32
+                    - (n & terrain::BUILDING != 0) as i32
+                    - (n & terrain::CANAL != 0) as i32
+                    - (map.images.at_or(nx, ny, 0) != 0) as i32
+            })
+            .sum();
+        if score == 3 {
+            let image = base + 6 + (Self::random(map, x, y) & 1);
+            self.put_footprint(map, x, y, 2, image);
+        } else {
+            let image = base + match (x & 1, y & 1) {
+                (0, 0) => 0,
+                (1, 1) => 1,
+                _ => 2,
+            };
+            self.put(map, x, y, image);
+        }
+    }
+
     fn plazas(&mut self, map: &mut Map) {
-        let plaza = |map: &Map, x, y| Self::t(map, x, y) & terrain::ROAD != 0 && map.bitfields.at_or(x, y, 0) & 0x80 != 0;
         self.each_tile(map, |_, map, x, y| {
-            if plaza(map, x, y) && map.building.at_or(x, y, 0) == 0 {
+            if Self::is_plaza(map, x, y) {
                 map.set_single_image(x, y, 0);
             }
         });
-        let base = self.defs.terrain.plaza;
-        self.each_tile(map, |p, map, x, y| {
-            if !plaza(map, x, y) || map.images.at_or(x, y, 1) != 0 {
-                return;
-            }
-            let score: i32 = [(1, 0), (0, 1), (1, 1)]
-                .iter()
-                .map(|&(dx, dy)| {
-                    let (nx, ny) = (x + dx, y + dy);
-                    let n = Self::t(map, nx, ny);
-                    (n & terrain::ROAD != 0) as i32
-                        - (map.bitfields.at_or(nx, ny, 0) & 0x80 == 0) as i32
-                        - (n & terrain::WATER != 0) as i32
-                        - (n & terrain::BUILDING != 0) as i32
-                        - (n & terrain::CANAL != 0) as i32
-                        - (map.images.at_or(nx, ny, 0) != 0) as i32
-                })
-                .sum();
-            if score == 3 {
-                let image = base + 6 + (Self::random(map, x, y) & 1);
-                p.put_footprint(map, x, y, 2, image);
-            } else {
-                let image = base + match (x & 1, y & 1) {
-                    (0, 0) => 0,
-                    (1, 1) => 1,
-                    _ => 2,
-                };
-                p.put(map, x, y, image);
-            }
-        });
+        self.each_tile(map, |p, map, x, y| p.plaza(map, x, y));
     }
+}
 
+/// Redraws the gardens in and around a rectangle, as the original does when a garden
+/// goes in (FUN_0044bd50): a new garden joins the tiles of its 2x2 or 3x3 block, and the
+/// gardens within two tiles redraw so a block that grew takes one image.
+pub fn refresh_gardens(map: &mut Map, defs: &Defs, x0: i32, y0: i32, x1: i32, y1: i32) {
+    let mut pass = Pass::new(map, defs);
+    pass.local = true;
+    let rect = (x0 - 2, y0 - 2, x1 + 2, y1 + 2);
+    pass.each_in(map, rect, |_, map, x, y| {
+        if Pass::is_garden(map, x, y) {
+            map.set_single_image(x, y, 0);
+        }
+    });
+    pass.each_in(map, rect, |p, map, x, y| p.garden(map, x, y));
+}
+
+/// Redraws the plazas in and around a rectangle, as the original does when a plaza goes
+/// in (FUN_0044bd50). A plaza's 2x2 image reads whether the tiles beside it are drawn
+/// yet, so the tiles around it are cleared and drawn again too.
+pub fn refresh_plazas(map: &mut Map, defs: &Defs, x0: i32, y0: i32, x1: i32, y1: i32) {
+    let mut pass = Pass::new(map, defs);
+    pass.local = true;
+    let rect = (x0 - 2, y0 - 2, x1 + 2, y1 + 2);
+    pass.each_in(map, rect, |_, map, x, y| {
+        if Pass::is_plaza(map, x, y) {
+            map.set_single_image(x, y, 0);
+        }
+    });
+    pass.each_in(map, rect, |p, map, x, y| p.plaza(map, x, y));
 }
 
 /// The rotating counters of the two road tables, which the original keeps in the

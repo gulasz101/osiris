@@ -7,5 +7,6 @@
 .claude/
 /crates/osiris-sim/tests/replays/*.osiris-replay
 web/pkg/
+web/version.js
 web/tests/node_modules/
 web/game-data-staging/

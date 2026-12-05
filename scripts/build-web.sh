@@ -4,6 +4,8 @@ cd "$(dirname "$0")/.."
 
 # The browser build is a release build: a debug wasm is many times the size and the game
 # is slow enough that the difference shows. `scripts/web-smoke.sh` runs this script too.
+# The page's version line is stamped first, so a failed build never leaves an old name on it.
+sh scripts/web-version.sh
 cargo build --release --target wasm32-unknown-unknown -p osiris-app
 wasm-bindgen --target web --no-typescript --out-dir web/pkg --out-name osiris \
   target/wasm32-unknown-unknown/release/osiris.wasm

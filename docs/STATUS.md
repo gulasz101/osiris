@@ -210,6 +210,12 @@ and reads the page's console. Add `OSIRIS_DATA=<your Pharaoh folder>` to give it
   only the page and the wasm, and GitHub Pages serves it (`web-pages`). `sh scripts/pages-site.sh`
   prints `check-site: OK`, and `SMOKE_ROOT=$PWD/out/site SMOKE_BASE=/osiris/ node web/tests/smoke.mjs`
   prints `osiris web: base OK (/osiris/)`.
+- **The page shows which version runs.** The build's name is on the title screen, the loading
+  screen and the in-game bar, and the title screen links to the changelog, the releases page
+  (`web-version`). A release build is named after its tag, `v2026.12.1` (or
+  `v2026.12.1-3-gabc1234` three commits after it), and a checkout with no release tag after the
+  Cargo version and the commit, `0.1.17+abc1234`; `sh web/tests/version-check.sh AC-1` prints
+  `AC-1: PASS`.
 - **The game's own cursors.** The canvas wears the game's arrow, its shovel for Clear Land and
   its sword while a company or a warship has orders, read out of the player's `Pharaoh.exe`
   (`web-cursor`). `OSIRIS_DATA=<folder> SMOKE_MISSION=menu SMOKE_CURSOR=1

@@ -348,6 +348,7 @@ impl World {
         self.upgrade_companies();
         self.upgrade_fort_grounds();
         self.upgrade_festival_squares();
+        self.upgrade_gardens();
         self.upgrade_statues();
         self.upgrade_traders();
         self.upgrade_defenses();

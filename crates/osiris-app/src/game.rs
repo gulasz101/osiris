@@ -782,7 +782,7 @@ impl Game {
             Tool::None => None,
             Tool::Road => Some(Command::Road { start, end }),
             Tool::Clear => Some(Command::Clear { x0: start.0, y0: start.1, x1: end.0, y1: end.1 }),
-            Tool::Build(k) if k == kind::VACANT_LOT || k == osiris_sim::irrigation::DITCH || k == osiris_sim::defenses::WALL => {
+            Tool::Build(k) if k == kind::VACANT_LOT || osiris_sim::build::is_mark(k) || k == osiris_sim::irrigation::DITCH || k == osiris_sim::defenses::WALL => {
                 Some(Command::Build { kind: k, x: start.0, y: start.1, x1: end.0, y1: end.1 })
             }
             Tool::Build(k) => {
@@ -1685,6 +1685,20 @@ impl Game {
             Command::Road { start, end } => self.world.road_path(start, end).unwrap_or_else(|| vec![end]),
             Command::Clear { x0, y0, x1, y1 } => rect(x0, y0, x1, y1),
             Command::Build { kind: k, x, y, x1, y1 } if k == kind::VACANT_LOT => rect(x, y, x1, y1),
+            // A mark tool marks the tiles of the drag it can take: a plaza its paved
+            // roads, a garden its cleared ground.
+            Command::Build { kind: k, x, y, x1, y1 } if osiris_sim::build::is_mark(k) => {
+                let why = match est {
+                    Outcome::Invalid(why) => Some(tr(why)),
+                    _ if !affordable => Some(tr("Out of credit!")),
+                    _ => None,
+                };
+                let marks: Vec<Highlight> = rect(x, y, x1, y1)
+                    .into_iter()
+                    .map(|t| mark(t, if self.world.can_mark(k, t.0, t.1).is_ok() && affordable { ok } else { bad }))
+                    .collect();
+                return (marks, Vec::new(), cost, why);
+            }
             Command::Build { kind: k, x, y, x1, y1 } if k == osiris_sim::defenses::WALL => self.world.wall_sites(x, y, x1, y1),
             Command::Build { kind: k, x, y, x1, y1 } if k == osiris_sim::irrigation::DITCH => self.world.ditch_path((x, y), (x1, y1)).unwrap_or_else(|| vec![(x1, y1)]),
             Command::Build { kind: k, x, y, .. } if osiris_sim::temple_complex::is_upgrade(k) => {

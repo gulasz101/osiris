@@ -14,7 +14,7 @@
 import { download } from "./saves.js";
 
 /** The log lines the record keeps; the oldest ones are dropped as new ones arrive. */
-export const MAX_LINES = 500;
+export const MAX_LINES = 3000;
 
 /** How often the game state is written while the page plays, in milliseconds. */
 export const HEARTBEAT_MS = 2000;

@@ -6,9 +6,10 @@
 // heartbeat's timer are handed in, and every log line below is made up.
 // Run with `node web/tests/crash-test.mjs`.
 //
-// The contract web/crash.js has to keep (web-crash-report, AC-1):
+// The contract web/crash.js has to keep (web-crash-report, AC-1; the ring size it keeps
+// is the one web-crash-log-3000, AC-1 names):
 //
-//   MAX_LINES = 500           the log lines the record keeps
+//   MAX_LINES = 3000          the log lines the record keeps
 //   HEARTBEAT_MS = 2000       how often the game state is written while it plays
 //
 //   createCrash({ storage, now, setTimer, clearTimer }) -> {
@@ -33,22 +34,25 @@
 
 import { HEARTBEAT_MS, MAX_LINES, createCrash, lastSession, offerReport, reportFor } from "../crash.js";
 
-let failures = 0;
+// The acceptance criterion this file checks. The factory reads one line per AC, so the
+// detailed `FAIL:` lines go to stderr and the last line of stdout is the AC line.
+const AC = "AC-1";
+
+const failures = [];
+
+function fail(reason) {
+    failures.push(reason);
+    console.error("FAIL: " + reason);
+}
 
 function check(name, actual, expected) {
     const a = JSON.stringify(actual);
     const e = JSON.stringify(expected);
-    if (a !== e) {
-        console.error("FAIL: " + name + ": got " + a + ", want " + e);
-        failures += 1;
-    }
+    if (a !== e) fail(name + ": got " + a + ", want " + e);
 }
 
 function checkTrue(name, actual) {
-    if (!actual) {
-        console.error("FAIL: " + name);
-        failures += 1;
-    }
+    if (!actual) fail(name);
 }
 
 /** A localStorage stand-in: a Map behind getItem/setItem/removeItem, and the writes it saw. */
@@ -142,7 +146,7 @@ function fakeDownload() {
 }
 
 // ── The two numbers AC-1 names ─────────────────────────────────────
-check("the last 500 log lines", MAX_LINES, 500);
+check("the last 3000 log lines", MAX_LINES, 3000);
 check("the heartbeat every 2 seconds", HEARTBEAT_MS, 2000);
 
 /** A crash watcher over `storage`, with the clock and the timer the test drives. */
@@ -155,7 +159,7 @@ function watcher(storage, clock, timer) {
     });
 }
 
-// ── A session: the game state, the lines and the ring of 500 ───────
+// ── A session: the game state, the lines and the ring of 3000 ──────
 const storage = fakeStorage();
 const clock = fakeClock();
 const timer = fakeTimer();
@@ -167,14 +171,15 @@ check("the session says the page is playing", lastSession(storage).running, true
 check("the session keeps the game state", lastSession(storage).state, { city: "Nubt", month: 1, year: 1 });
 check("a session starts with no lines", lastSession(storage).lines, []);
 
-for (let i = 1; i <= 520; i += 1) crash.line("osiris web: line " + i);
+for (let i = 1; i <= 3020; i += 1) crash.line("osiris web: line " + i);
 
 const kept = lastSession(storage).lines;
-check("the record keeps 500 lines", kept.length, 500);
+check("the record keeps 3000 lines", kept.length, 3000);
+check("the record keeps more than the old 500", kept.length > 500, true);
 check("the oldest lines are dropped", kept[0], "osiris web: line 21");
-check("the newest line is last", kept[kept.length - 1], "osiris web: line 520");
+check("the newest line is last", kept[kept.length - 1], "osiris web: line 3020");
 
-// A line is a string, and 500 is a ceiling, not a target: a short session keeps what it has.
+// A line is a string, and 3000 is a ceiling, not a target: a short session keeps what it has.
 const short = fakeStorage();
 const shortClock = fakeClock();
 const shortTimer = fakeTimer();
@@ -183,6 +188,16 @@ shortCrash.start({ city: "Nubt", month: 1, year: 1 });
 shortCrash.line("one");
 shortCrash.line("two");
 check("a short session keeps its lines", lastSession(short).lines, ["one", "two"]);
+
+// A session exactly at the ceiling keeps every line: nothing is dropped before 3000.
+const full = fakeStorage();
+const fullClock = fakeClock();
+const fullTimer = fakeTimer();
+const fullCrash = watcher(full, fullClock, fullTimer);
+fullCrash.start({ city: "Nubt", month: 1, year: 1 });
+for (let i = 1; i <= 3000; i += 1) fullCrash.line("osiris web: line " + i);
+check("exactly 3000 lines are all kept", lastSession(full).lines.length, 3000);
+check("the first of 3000 lines is kept", lastSession(full).lines[0], "osiris web: line 1");
 
 // ── The heartbeat: the state written every 2 seconds ───────────────
 check("one heartbeat is scheduled", timer.timers.size, 1);
@@ -211,10 +226,12 @@ checkTrue("an unclean exit has a report", !!report);
 checkTrue("the report is a text file called osiris-crash-*.txt",
     /^osiris-crash-[A-Za-z0-9._-]+\.txt$/.test(report.name));
 check("the same session and moment give the same name", reportFor(unclean, at).name, report.name);
-checkTrue("the report keeps the last line", report.text.includes("osiris web: line 520"));
+checkTrue("the report keeps the last line", report.text.includes("osiris web: line 3020"));
 checkTrue("the report keeps the oldest line it still has", report.text.includes("osiris web: line 21"));
+check("the report keeps all 3000 lines, not the old 500",
+    report.text.split("\n").filter((line) => line.startsWith("osiris web: line ")).length, 3000);
 checkTrue("the report keeps the lines in order",
-    report.text.indexOf("osiris web: line 21") < report.text.indexOf("osiris web: line 520"));
+    report.text.indexOf("osiris web: line 21") < report.text.indexOf("osiris web: line 3020"));
 checkTrue("the report has the game state as JSON", report.text.includes(JSON.stringify(unclean.state)));
 checkTrue("the report says when the page last beat", report.text.includes(String(unclean.beatAt)));
 checkTrue("the report says the exit was unclean", /unclean/i.test(report.text));
@@ -295,8 +312,10 @@ next.start({ city: "Thebes", month: 1, year: 1 });
 check("a new session keeps its own state", lastSession(storage).state, { city: "Thebes", month: 1, year: 1 });
 check("a new session starts with no lines", lastSession(storage).lines, []);
 
-if (failures > 0) {
-    console.error("crash-test: " + failures + " failed");
+// ── The AC line the factory reads ───────────────────────────────────
+if (failures.length > 0) {
+    console.error("crash-test: " + failures.length + " failed");
+    console.log(AC + ": FAIL " + failures[0]);
     process.exit(1);
 }
-console.log("crash-test: OK");
+console.log(AC + ": PASS");

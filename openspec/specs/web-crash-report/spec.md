@@ -9,7 +9,7 @@ be read and fixed without a debugger attached.
 ## Requirements
 
 ### Requirement: The page keeps a crash report the player can download
-While the game plays, the page SHALL keep a record of the visit in its own storage: the last 500
+While the game plays, the page SHALL keep a record of the visit in its own storage: the last 3000
 log lines, the game state at a heartbeat every 2 seconds, and the panic when there was one. On the
 next load, a record that was still running, or that recorded a panic, SHALL be offered as an
 `osiris-crash-<time>.txt` download; a record closed on purpose SHALL offer nothing.

@@ -24,6 +24,7 @@ import { forget as forgetGameFiles, restore as restoreGameFiles, save as saveGam
 import { createBar } from "./progress.js";
 import { STEPS, downloadText, elapsedText, fetchWasm, stepAt } from "./boot.js";
 import { download, formatDate, formatSize, saveName, tooBig } from "./saves.js";
+import { createCrash, lastSession, offerReport } from "./crash.js";
 
 let busy = false;
 
@@ -58,6 +59,8 @@ const progress = createBar(document.getElementById("progress"));
 // Where the page is: "choose" (no game files yet), "ready" (files known, Enter shown),
 // "starting" (the loading screen is up) or "running" (the game has drawn its first screen).
 let phase = "choose";
+// The step of the start the game named last (`web::stage`), for the crash record.
+let gameStage = null;
 // The files of the last pick, or null when they came from browser storage.
 let pickedFiles = null;
 
@@ -74,6 +77,80 @@ if (missionParam !== null) {
     }
 }
 const missionInvalid = missionParam !== null && mission === undefined;
+
+// ── The crash record: what the page was doing, kept while it plays ──
+//
+// web/crash.js writes the game state every 2 seconds and keeps the last log lines, so a
+// frozen tab, a closed browser or a wasm panic leaves a record behind. The next load turns
+// that record into `osiris-crash-*.txt` instead of the same freeze with no clue in it.
+
+/** localStorage, or null in a browser that refuses it (private mode, a blocked context). */
+function pageStorage() {
+    try {
+        return globalThis.localStorage ?? null;
+    } catch (err) {
+        return null;
+    }
+}
+
+/** One log argument as a line of the record reads it. */
+function crashText(value) {
+    if (typeof value === "string") return value;
+    if (value instanceof Error) return value.message;
+    try {
+        return JSON.stringify(value) ?? String(value);
+    } catch (err) {
+        return String(value);
+    }
+}
+
+/** The game state the heartbeat writes: where the page was when it stopped. */
+function crashState() {
+    return {
+        phase,
+        stage: gameStage,
+        mission: mission === undefined ? null : mission,
+        canvas: canvas.width + "x" + canvas.height,
+        files: countGameFiles(),
+        pageMs: Math.round(performance.now()),
+    };
+}
+
+const crash = createCrash({
+    storage: pageStorage(),
+    now: () => Date.now(),
+    setTimer: (fn, ms) => setInterval(fn, ms),
+    clearTimer: (id) => clearInterval(id),
+});
+
+// Every line the page logs goes into the record too, so the report says what it was doing.
+for (const level of ["log", "warn", "error"]) {
+    const write = console[level].bind(console);
+    console[level] = (...args) => {
+        crash.line(level + ": " + args.map(crashText).join(" "));
+        write(...args);
+    };
+}
+
+// A panic out of the wasm, or any other uncaught script error, is the crash the report is for.
+// A failed image load is not: those events carry no `error` object.
+globalThis.addEventListener("error", (event) => {
+    if (!event.error) return;
+    crash.panic("window", event.error);
+});
+globalThis.addEventListener("unhandledrejection", (event) => {
+    crash.panic("promise", event.reason);
+});
+
+crash.start(crashState());
+
+// The record the last visit left behind: after a freeze or a panic it is offered here,
+// before this visit fills the record with its own. A clean exit has none.
+const previousCrash = lastSession(pageStorage());
+if (previousCrash) {
+    const offered = offerReport(previousCrash, { delay: 1000 });
+    if (offered) console.log("osiris web: offered the crash report " + offered.name);
+}
 
 // Expose wasm functions on window so the smoke test can call them via page.evaluate().
 globalThis.debug_menu_buttons = debug_menu_buttons;
@@ -232,6 +309,7 @@ function closeStep(at) {
  * painted that, which the game waits for before it does the step's work.
  */
 function enterStep(name) {
+    gameStage = name;
     const step = stepAt(name);
     if (!step || !loading || loading.hidden) return Promise.resolve();
     const at = performance.now();
@@ -675,6 +753,8 @@ if (forgetButton) {
         forgetButton.disabled = true;
         status.textContent = "Forgetting the game files...";
         await forgetGameFiles();
+        // A deliberate reload, not a crash: the next load has no report to offer.
+        crash.close();
         location.reload();
     });
 }

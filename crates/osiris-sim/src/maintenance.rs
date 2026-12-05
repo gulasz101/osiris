@@ -169,7 +169,8 @@ impl World {
             .map(|(_, id, road)| (id, road))
     }
 
-    /// Puts out a burning ruin a fireman has reached: it goes out and leaves rubble.
+    /// Puts out a burning ruin a fireman has reached: it goes out and leaves rubble,
+    /// silently. The splash is the sound of the spraying, queued when he starts it.
     pub(crate) fn extinguish(&mut self, id: BuildingId) {
         let Some(b) = self.buildings.get(id) else { return };
         if b.kind != kind::BURNING_RUIN {
@@ -178,7 +179,6 @@ impl World {
         let (x, y) = (b.x, b.y);
         self.demolish(id);
         self.make_rubble(x, y);
-        self.fx(crate::effects::Fx::Sound(crate::effects::FIRE));
     }
 
     fn make_rubble(&mut self, x: i32, y: i32) {

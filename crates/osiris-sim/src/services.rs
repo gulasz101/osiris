@@ -32,11 +32,25 @@ const CONSTABLE_LOOK: u16 = 120;
 const SERVICE_RADIUS: i32 = 2;
 
 /// Action states of roamers.
-pub(crate) mod action {
+pub mod action {
     pub const ROAMING: u16 = 1;
     pub const RETURNING: u16 = 2;
     /// Walking to a burning ruin to put it out.
     pub const FIRE_FIGHTING: u16 = 3;
+    /// Standing at a burning ruin and spraying it: the original's
+    /// `ACTION_5_FIREMAN_AT_FIRE`.
+    pub const AT_FIRE: u16 = 4;
+}
+
+/// Ticks a fireman who reaches a fire stands and sprays it: the original's
+/// `wait_ticks = 50`, a little over one full 36-frame `fight_fire` animation
+/// (`figure_fireman.cpp`).
+const AT_FIRE_TICKS: i32 = 50;
+
+/// The animation a fireman in `state` shows: the `fight_fire` spray while he stands at
+/// a fire, the ordinary `walk` on his rounds and on his way there.
+pub fn fireman_anim(state: u16) -> &'static str {
+    if state == action::AT_FIRE { "fight_fire" } else { "walk" }
 }
 
 /// Building kinds whose tiles roamers won't step onto.
@@ -550,8 +564,8 @@ impl World {
         };
         let (rx, ry) = (b.x, b.y);
         if !moving && (rx - x).abs() <= SERVICE_RADIUS && (ry - y).abs() <= SERVICE_RADIUS {
-            self.extinguish(ruin);
-            return self.leave_fire(fid);
+            self.start_spraying(fid, ruin);
+            return;
         }
         // Arrived at the road he was sent to but not beside the fire: try another road
         // beside it, or give the fire up to another walker.
@@ -569,6 +583,40 @@ impl World {
         if matches!(f.walk(map), Step::Blocked | Step::Lost) {
             self.leave_fire(fid);
         }
+    }
+
+    /// The fireman has reached the fire: he turns to face the ruin and sprays it for
+    /// the original's fifty ticks, and the splash plays as he starts rather than as the
+    /// ruin comes down (`figure_fireman.cpp`, `ACTION_5_FIREMAN_AT_FIRE`).
+    fn start_spraying(&mut self, fid: FigureId, ruin: BuildingId) {
+        let Some(b) = self.buildings.get(ruin) else { return };
+        let (rx, ry) = (b.x, b.y);
+        let Some(f) = self.figures.get_mut(fid) else { return };
+        let Some(direction) = crate::figures::direction_to((f.x, f.y), (rx, ry)) else { return };
+        f.action = action::AT_FIRE;
+        f.counter = AT_FIRE_TICKS;
+        f.direction = direction;
+        f.route.clear();
+        f.moving = false;
+        self.fx(crate::effects::Fx::Sound(crate::effects::FIRE));
+    }
+
+    /// A fireman standing at a fire: he sprays for the original's fifty ticks, and the
+    /// ruin goes out as he leaves it, not under his feet. When the fire is out already
+    /// he just goes back to his rounds.
+    fn spray_fire(&mut self, fid: FigureId) {
+        let Some(f) = self.figures.get(fid) else { return };
+        let ruin = f.target;
+        if self.buildings.get(ruin).is_none_or(|b| b.kind != kind::BURNING_RUIN) {
+            return self.leave_fire(fid);
+        }
+        let f = self.figures.get_mut(fid).expect("present");
+        f.counter -= 1;
+        if f.counter > 0 {
+            return;
+        }
+        self.extinguish(ruin);
+        self.leave_fire(fid);
     }
 
     /// Back to his rounds after a fire: a fireman who has put one out does not stand
@@ -797,6 +845,7 @@ impl World {
                 }
             }
             action::FIRE_FIGHTING => self.fight_fire(fid),
+            action::AT_FIRE => self.spray_fire(fid),
             _ => {
                 // Walking home, he still serves at each tile, and a fireman stops for a
                 // burning ruin he passes on the way.

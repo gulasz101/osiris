@@ -152,7 +152,13 @@ impl World {
                 | crate::people::figure_kind::HOMELESS => self.update_migrant(fid),
                 k if crate::entertainment::performer_slot(k).is_some() => self.update_entertainer(fid),
                 k if crate::services::is_roamer(k) => self.update_roamer(fid),
-                crate::economy::CART_PUSHER | crate::economy::STORAGEYARD_CART => self.update_cart(fid),
+                // A cart the flood catches drowns like any other walker; it does not
+                // keep to its route through the water (flood bug A).
+                crate::economy::CART_PUSHER | crate::economy::STORAGEYARD_CART => {
+                    if !self.drown_in_flood(fid) {
+                        self.update_cart(fid);
+                    }
+                }
                 crate::economy::LUMBERJACK | crate::economy::REED_GATHERER => self.update_gatherer(fid),
                 crate::trade::TRADE_CARAVAN => self.update_caravan(fid),
                 crate::monuments::BRICKLAYER | crate::monuments::STONEMASON | crate::monuments::CARPENTER => self.update_craftsman(fid),

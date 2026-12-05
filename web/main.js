@@ -25,6 +25,7 @@ import { createBar } from "./progress.js";
 import { STEPS, downloadText, elapsedText, fetchWasm, stepAt } from "./boot.js";
 import { download, formatDate, formatSize, saveName, tooBig } from "./saves.js";
 import { createCrash, lastSession, offerReport } from "./crash.js";
+import { showVersion } from "./version-ui.js";
 
 let busy = false;
 
@@ -55,6 +56,9 @@ const loadingText = document.getElementById("loading-text");
 const loadingFlavour = document.getElementById("loading-flavour");
 // The bar at the bottom while the game files are copied into browser storage.
 const progress = createBar(document.getElementById("progress"));
+
+// The build's name in the title screen, the loading screen and the in-game bar.
+showVersion(document, globalThis.osirisVersion);
 
 // Where the page is: "choose" (no game files yet), "ready" (files known, Enter shown),
 // "starting" (the loading screen is up) or "running" (the game has drawn its first screen).

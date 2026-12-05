@@ -92,11 +92,19 @@ function reportText(session, at, lines) {
  * @param {() => number} [options.now] - the clock, in milliseconds.
  * @param {(fn: () => void, ms: number) => number} [options.setTimer] - `setInterval`.
  * @param {(id: number) => void} [options.clearTimer] - `clearInterval`.
+ * @param {() => unknown} [options.state] - the game state as it is at the heartbeat, so the
+ *   record says where the page was at the beat and not where it was at load.
  * @returns {{start: (state: unknown) => void, line: (text: unknown) => void,
  *   beat: (state?: unknown) => void, panic: (where: string, error: unknown) => void,
  *   close: () => void}}
  */
-export function createCrash({ storage, now = () => Date.now(), setTimer = setInterval, clearTimer = clearInterval }) {
+export function createCrash({
+    storage,
+    now = () => Date.now(),
+    setTimer = setInterval,
+    clearTimer = clearInterval,
+    state: stateNow = null,
+}) {
     /** The session as this page holds it, so a full storage still keeps the lines in memory. */
     let session = null;
     /** The heartbeat's timer id, or null when there is no heartbeat. */
@@ -116,6 +124,20 @@ export function createCrash({ storage, now = () => Date.now(), setTimer = setInt
         if (timer === null) return;
         clearTimer(timer);
         timer = null;
+    }
+
+    /**
+     * The state the heartbeat writes: the page's own provider when it gave one, so the beat
+     * carries the game state as it is now. Without a provider the last state is kept.
+     */
+    function stateAtBeat() {
+        if (typeof stateNow !== "function") return undefined;
+        try {
+            return stateNow();
+        } catch (err) {
+            // The record is a courtesy; a state that cannot be read is the one already kept.
+            return undefined;
+        }
     }
 
     /** The heartbeat: the game state as it is now, so a freeze shows the last moment it lived. */
@@ -139,7 +161,7 @@ export function createCrash({ storage, now = () => Date.now(), setTimer = setInt
             panic: null,
         };
         write();
-        timer = setTimer(() => beat(), HEARTBEAT_MS);
+        timer = setTimer(() => beat(stateAtBeat()), HEARTBEAT_MS);
     }
 
     /** Keep one log line; the record holds the last MAX_LINES of them. */

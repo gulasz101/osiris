@@ -121,6 +121,9 @@ const crash = createCrash({
     now: () => Date.now(),
     setTimer: (fn, ms) => setInterval(fn, ms),
     clearTimer: (id) => clearInterval(id),
+    // Every heartbeat takes the state as the page is at that moment, so a report shows where
+    // the page was when it stopped, not where it was when it loaded.
+    state: crashState,
 });
 
 // Every line the page logs goes into the record too, so the report says what it was doing.
@@ -397,6 +400,8 @@ function hideLoading() {
 globalThis.osirisReady = () => {
     console.log("osiris web: the game is ready, taking the loading screen down");
     phase = "running";
+    // The record says the page reached the game, not just that it was loading.
+    crash.beat(crashState());
     if (controls) controls.hidden = false;
     if (loading && !loading.hidden) {
         enterStep(STEPS[STEPS.length - 1].name);

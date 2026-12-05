@@ -71,6 +71,9 @@ node web/tests/saves-test.mjs
 echo "== boot test"
 node web/tests/boot-test.mjs
 
+echo "== version test"
+node web/tests/version-test.mjs
+
 echo "== cargo test"
 cargo test --workspace --quiet
 

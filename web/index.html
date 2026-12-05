@@ -111,6 +111,7 @@
             color: rgba(241, 227, 192, 0.55); text-align: right; text-shadow: 0 1px 3px #000;
         }
         .credits a { color: inherit; }
+        .credits a:hover { color: var(--gold-bright); }
         @keyframes rise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
 
         /* ── The loading screen, from Enter until the game draws its first screen ── */
@@ -208,6 +209,10 @@
             border-radius: 2px; cursor: pointer;
         }
         #controls button:hover { color: var(--ink); background: var(--gold); }
+        #controls #version-game {
+            align-self: center; font-size: 0.7rem; white-space: nowrap;
+            color: rgba(241, 227, 192, 0.55); text-shadow: 0 1px 3px #000;
+        }
 
         /* ── The copy into browser storage: a small bar at the bottom, never over the
            game's centre. It takes no clicks, so a folder can still be dropped under it. ── */
@@ -312,13 +317,14 @@
             <p id="status"></p>
             <p class="fine" id="hint">You need your own copy of Pharaoh + Cleopatra (GOG or Steam). Choose its folder, or drag it onto this page. The files stay on your computer; nothing is uploaded.</p>
         </main>
-        <p class="credits">Osiris engine, GPL-3.0. Not affiliated with the makers of Pharaoh.<br />Pharaoh is a trademark of its owners.</p>
+        <p class="credits">Osiris engine, GPL-3.0. Not affiliated with the makers of Pharaoh.<br />Pharaoh is a trademark of its owners.<br /><span id="version-title"></span> · <a href="https://github.com/gulasz101/osiris/releases" target="_blank" rel="noopener">Changelog</a></p>
     </div>
     <div id="loading" hidden>
         <div class="sun" aria-hidden="true"></div>
         <h2>Entering the kingdom</h2>
         <p id="loading-text" role="status" aria-live="polite">Starting the game...</p>
         <div class="bar wide" aria-hidden="true"><div id="loading-fill" class="fill"></div></div>
+        <p id="version-loading" class="fine"></p>
         <ol id="loading-steps"></ol>
         <p id="loading-flavour"></p>
         <button id="loading-reload" type="button" class="btn" hidden>Reload the page</button>
@@ -331,6 +337,7 @@
         <button id="saves-button">Saves</button>
         <button id="fullscreen">Fullscreen</button>
         <button id="page">Page</button>
+        <span id="version-game"></span>
     </div>
     <div id="saves" hidden>
         <div class="saves-card">
@@ -355,6 +362,8 @@
     </div>
     <script src="store.js"></script>
     <script src="audio.js"></script>
+    <!-- The build's name, written by scripts/web-version.sh before the page is published. -->
+    <script src="version.js"></script>
     <script type="module" src="main.js"></script>
 </body>
 </html>

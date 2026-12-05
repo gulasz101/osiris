@@ -1895,6 +1895,21 @@ impl Game {
             out.push(Sprite { behind: false, x: f.x, y: f.y, offset: f.pixel_offset(), image: walk.image + f.direction as u32 + 8 * f.frame(walk.frames.max(1)) });
             return Some(at);
         }
+        // A fireman at the fire sprays it with the `fight_fire` animation; walking to
+        // it and his rounds use the ordinary `walk` (figure_fireman.cpp).
+        if f.kind == osiris_sim::services::figure_kind::FIREMAN {
+            let key = osiris_sim::services::fireman_anim(f.action);
+            let anim = defs.figure(f.kind).and_then(|d| d.anims.get(key))?;
+            let frame = if f.action == osiris_sim::services::action::AT_FIRE {
+                f.counter.max(0) as u32 % anim.frames.max(1)
+            } else if f.moving {
+                f.frame(anim.frames.max(1))
+            } else {
+                0
+            };
+            out.push(Sprite { behind: false, x: f.x, y: f.y, offset: f.pixel_offset(), image: anim.image + f.direction as u32 + 8 * frame });
+            return Some(at);
+        }
         let walk = defs.figure(f.kind).and_then(|d| d.anims.get("walk"))?;
         let frame = if f.moving { f.frame(walk.frames.max(1)) } else { 0 };
         let offset = f.pixel_offset();

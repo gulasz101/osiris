@@ -760,7 +760,7 @@ impl App {
             gfx.window.set_cursor_visible(true);
         }
         if let Some(a) = &self.audio {
-            a.update_music(0);
+            let _ = a.update_music(0);
         }
     }
 
@@ -827,6 +827,12 @@ impl App {
     fn start(&mut self, mut world: World, mission: Option<usize>) {
         let (Some(gfx), Some(images)) = (self.gfx.as_mut(), self.images.clone()) else { return };
         world.rules = load_rules();
+        // A new city is a new tune: the last city's track may still fit this one's population
+        // bracket, so without stopping it the game would keep playing it and the new city
+        // would never start music of its own (web-next-mission).
+        if let Some(a) = &self.audio {
+            a.stop_music();
+        }
         #[cfg(target_arch = "wasm32")]
         {
             self.web_month = Some(world.time.month);
@@ -1869,7 +1875,7 @@ impl App {
         if let Some(a) = &self.audio
             && !matches!(self.screen, Some(Screen::Movie(..)))
         {
-            a.update_music(0);
+            let _ = a.update_music(0);
         }
     }
 

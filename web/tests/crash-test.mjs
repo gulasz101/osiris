@@ -176,8 +176,9 @@ for (let i = 1; i <= 3020; i += 1) crash.line("osiris web: line " + i);
 const kept = lastSession(storage).lines;
 check("the record keeps 3000 lines", kept.length, 3000);
 check("the record keeps more than the old 500", kept.length > 500, true);
-check("the oldest lines are dropped", kept[0], "osiris web: line 21");
-check("the newest line is last", kept[kept.length - 1], "osiris web: line 3020");
+// Every kept line carries its `+<ms> ` stamp; the clock has not moved since the start.
+check("the oldest lines are dropped", kept[0], "+0 osiris web: line 21");
+check("the newest line is last", kept[kept.length - 1], "+0 osiris web: line 3020");
 
 // A line is a string, and 3000 is a ceiling, not a target: a short session keeps what it has.
 const short = fakeStorage();
@@ -187,7 +188,7 @@ const shortCrash = watcher(short, shortClock, shortTimer);
 shortCrash.start({ city: "Nubt", month: 1, year: 1 });
 shortCrash.line("one");
 shortCrash.line("two");
-check("a short session keeps its lines", lastSession(short).lines, ["one", "two"]);
+check("a short session keeps its lines", lastSession(short).lines, ["+0 one", "+0 two"]);
 
 // A session exactly at the ceiling keeps every line: nothing is dropped before 3000.
 const full = fakeStorage();
@@ -197,7 +198,7 @@ const fullCrash = watcher(full, fullClock, fullTimer);
 fullCrash.start({ city: "Nubt", month: 1, year: 1 });
 for (let i = 1; i <= 3000; i += 1) fullCrash.line("osiris web: line " + i);
 check("exactly 3000 lines are all kept", lastSession(full).lines.length, 3000);
-check("the first of 3000 lines is kept", lastSession(full).lines[0], "osiris web: line 1");
+check("the first of 3000 lines is kept", lastSession(full).lines[0], "+0 osiris web: line 1");
 
 // ── The heartbeat: the state written every 2 seconds ───────────────
 check("one heartbeat is scheduled", timer.timers.size, 1);
@@ -229,7 +230,7 @@ check("the same session and moment give the same name", reportFor(unclean, at).n
 checkTrue("the report keeps the last line", report.text.includes("osiris web: line 3020"));
 checkTrue("the report keeps the oldest line it still has", report.text.includes("osiris web: line 21"));
 check("the report keeps all 3000 lines, not the old 500",
-    report.text.split("\n").filter((line) => line.startsWith("osiris web: line ")).length, 3000);
+    report.text.split("\n").filter((line) => /^\+\d+ osiris web: line \d+$/.test(line)).length, 3000);
 checkTrue("the report keeps the lines in order",
     report.text.indexOf("osiris web: line 21") < report.text.indexOf("osiris web: line 3020"));
 checkTrue("the report has the game state as JSON", report.text.includes(JSON.stringify(unclean.state)));

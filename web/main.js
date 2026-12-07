@@ -24,7 +24,7 @@ import { forget as forgetGameFiles, restore as restoreGameFiles, save as saveGam
 import { createBar } from "./progress.js";
 import { STEPS, downloadText, elapsedText, fetchWasm, stepAt } from "./boot.js";
 import { download, formatDate, formatSize, saveName, tooBig } from "./saves.js";
-import { createCrash, lastSession, offerReport } from "./crash.js";
+import { createCrash, lastSession, offerReport, stateFromLine } from "./crash.js";
 import { showVersion } from "./version-ui.js";
 
 let busy = false;
@@ -65,6 +65,11 @@ showVersion(document, globalThis.osirisVersion);
 let phase = "choose";
 // The step of the start the game named last (`web::stage`), for the crash record.
 let gameStage = null;
+// The screen and mission the game itself logged (`stateFromLine`), so the crash record says
+// where the game was and not where the page was still loading.
+let loggedState = null;
+// The wasm exports `init()` returned, so the record can report the memory the game used.
+let wasmExports = null;
 // The files of the last pick, or null when they came from browser storage.
 let pickedFiles = null;
 
@@ -110,10 +115,19 @@ function crashText(value) {
 
 /** The game state the heartbeat writes: where the page was when it stopped. */
 function crashState() {
-    return {
-        phase,
+    // Before the game logs a screen, the loading step and `?mission=` are all there is.
+    const where = loggedState ?? {
         stage: gameStage,
         mission: mission === undefined ? null : mission,
+    };
+    return {
+        phase,
+        stage: where.stage,
+        mission: where.mission,
+        wasmBytes: wasmExports && wasmExports.memory ? wasmExports.memory.buffer.byteLength : null,
+        jsHeap: globalThis.performance && globalThis.performance.memory
+            ? globalThis.performance.memory.usedJSHeapSize
+            : null,
         canvas: canvas.width + "x" + canvas.height,
         files: countGameFiles(),
         pageMs: Math.round(performance.now()),
@@ -130,11 +144,14 @@ const crash = createCrash({
     state: crashState,
 });
 
-// Every line the page logs goes into the record too, so the report says what it was doing.
+// Every line the page logs goes into the record too, so the report says what it was doing. A
+// line that names the screen or a mission also moves the state the heartbeat reports.
 for (const level of ["log", "warn", "error"]) {
     const write = console[level].bind(console);
     console[level] = (...args) => {
-        crash.line(level + ": " + args.map(crashText).join(" "));
+        const text = level + ": " + args.map(crashText).join(" ");
+        loggedState = stateFromLine(loggedState, text);
+        crash.line(text);
         write(...args);
     };
 }
@@ -196,7 +213,7 @@ try {
     // The engine is a 13 MB download on a first visit; count it as it comes in.
     bootSay("Downloading the engine...", 0);
     const wasmUrl = new URL("./pkg/osiris_bg.wasm", import.meta.url);
-    await init({
+    wasmExports = await init({
         module_or_path: fetchWasm(wasmUrl, (done, total) => {
             bootSay(downloadText(done, total), total > 0 ? done / total : null);
         }),

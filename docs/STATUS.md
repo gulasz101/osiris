@@ -222,11 +222,13 @@ and reads the page's console. Add `OSIRIS_DATA=<your Pharaoh folder>` to give it
   scripts/web-smoke.sh` prints `osiris web: cursor OK (arrow -> shovel -> arrow)`. Without an exe,
   or with one whose cursors do not decode, the game keeps the system pointer and starts anyway.
 - **A crash or a freeze leaves a report.** While the game plays the page keeps a record in its
-  own storage: the last 3000 log lines, the game state every 2 seconds, and the panic when there
-  was one. The next load after a freeze, a closed tab or a panic offers that record as an
+  own storage: the last 3000 log lines, each stamped with the milliseconds since the visit
+  started, the game state every 2 seconds — the screen and mission the game's own log named, the
+  wasm memory in bytes and the JS heap where the browser gives it — and the panic when there was
+  one. The next load after a freeze, a closed tab or a panic offers that record as an
   `osiris-crash-<time>.txt` download, with the state and the lines in it; a page that closed the
-  game cleanly offers nothing (`web-crash-report`). `node web/tests/crash-test.mjs` prints
-  `AC-1: PASS`.
+  game cleanly offers nothing (`web-crash-report`). `node web/tests/crash-test.mjs` and
+  `node web/tests/crash-state-test.mjs` print `AC-1: PASS`.
 
 ## 3. Missing or different from desktop
 

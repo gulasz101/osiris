@@ -136,10 +136,14 @@ impl Audio {
     /// still falls within its `music.txt` population bracket, otherwise picks a new track at
     /// random from the brackets that match `population`. See the [`music`] module docs for
     /// the exact rule and its known simplifications versus the original per-mission behavior.
-    pub fn update_music(&self, population: i32) {
-        let Some(inner) = &self.inner else { return };
+    ///
+    /// Returns the file of the track it started, or `None` when the tune already playing is
+    /// left alone (or nothing could be started), so a caller can report which music a city
+    /// began with without asking the audio crate to know how it is logged.
+    pub fn update_music(&self, population: i32) -> Option<String> {
+        let inner = self.inner.as_ref()?;
         if inner.music_rows.is_empty() {
-            return;
+            return None;
         }
 
         let mut current = inner.music_current.lock().unwrap();
@@ -147,13 +151,12 @@ impl Audio {
             .as_deref()
             .is_some_and(|file| music::track_fits(&inner.music_rows, file, population));
         if still_fits && !inner.music_player.empty() {
-            return;
+            return None;
         }
 
-        if let Some(row) = music::pick_track(&inner.music_rows, population, current.as_deref()) {
-            let filename = row.file.clone();
-            inner.start_music_locked(&filename, &mut current);
-        }
+        let row = music::pick_track(&inner.music_rows, population, current.as_deref())?;
+        let filename = row.file.clone();
+        inner.start_music_locked(&filename, &mut current).then_some(filename)
     }
 
     /// Plays a plague's looping ambient track (`path` under `AUDIO/`, e.g.
@@ -162,7 +165,7 @@ impl Audio {
     pub fn play_plague_track(&self, path: Option<&str>) {
         let Some(inner) = &self.inner else { return };
         let mut current = inner.music_current.lock().unwrap();
-        inner.music_player.stop();
+        inner.skip_music_locked();
         *current = None;
         let Some(path) = path else { return };
         let full = inner.audio_path(path);
@@ -172,10 +175,19 @@ impl Audio {
         }
     }
 
+    /// Forgets the tune that is playing, so the next [`Audio::update_music`] picks a new one
+    /// even when the old tune still fits the population bracket. A new city wants music of its
+    /// own; unlike [`Audio::stop_music`] this leaves the player alone, so the track is swapped
+    /// by [`Inner::start_music_locked`] without a skip left waiting for the new track.
+    pub fn forget_music(&self) {
+        let Some(inner) = &self.inner else { return };
+        *inner.music_current.lock().unwrap() = None;
+    }
+
     /// Stops music playback immediately.
     pub fn stop_music(&self) {
         let Some(inner) = &self.inner else { return };
-        inner.music_player.stop();
+        inner.skip_music_locked();
         *inner.music_current.lock().unwrap() = None;
     }
 
@@ -281,16 +293,41 @@ impl Inner {
         self.game_dir.join("AUDIO").join(sub.as_ref())
     }
 
-    fn start_music_locked(&self, filename: &str, current: &mut Option<String>) {
+    /// Starts `filename` on the music player; `false` when its file could not be opened, in
+    /// which case nothing is playing and the caller has no track to report.
+    fn start_music_locked(&self, filename: &str, current: &mut Option<String>) -> bool {
         let path = self.audio_path(Path::new("Music").join(filename));
         match open_source(&path) {
             Ok(source) => {
-                self.music_player.stop();
+                // Append first, then skip the tune that was playing. `Player::stop` followed
+                // by `append` deadlocks a browser page: `append` waits (`sleep_until_end`)
+                // for the stopped source to leave the queue, and on the web that source
+                // only leaves from the audio callback, which runs on the main thread the
+                // wait just blocked. The page froze 5 s into the next city (web-next-mission).
+                //
+                // Ask the player, not `current`, whether there is a tune to skip: the track
+                // can end on its own, and `skip_one` acts on the queue as it is when it is
+                // called, so skipping after appending into an empty player would skip the
+                // source just added and leave the city silent (web-next-mission).
+                let replacing = !self.music_player.empty();
                 self.music_player.append(source);
+                if replacing {
+                    self.skip_music_locked();
+                }
                 *current = Some(filename.to_string());
+                true
             }
-            Err(err) => eprintln!("osiris-audio: could not play music {path:?}: {err}"),
+            Err(err) => {
+                eprintln!("osiris-audio: could not play music {path:?}: {err}");
+                false
+            }
         }
+    }
+
+    /// Drops everything but the newest music source without blocking, the way the page's
+    /// single-threaded audio callback requires (see [`Inner::start_music_locked`]).
+    fn skip_music_locked(&self) {
+        self.music_player.skip_one();
     }
 
     fn resolve_effect_path(&self, p: &Path) -> PathBuf {

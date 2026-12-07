@@ -34,6 +34,16 @@ const MS_PER_TICK: [f32; 10] = [20.0, 35.0, 55.0, 80.0, 110.0, 160.0, 240.0, 350
 /// Longest the simulation may run in one frame, so fast speeds stay responsive.
 const TICK_BUDGET_MS: f32 = 12.0;
 
+/// Names the track the city just started, so a run without ears can tell music from silence
+/// (`osiris web: music <file>`, web-next-mission). Desktop builds hand their log to a human
+/// and need no browser line, so they log nothing here.
+fn log_started_music(track: &str) {
+    #[cfg(target_arch = "wasm32")]
+    log::info!("osiris web: music {track}");
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = track;
+}
+
 /// How long after building the action can be undone, in ticks (two days).
 const UNDO_TICKS: u64 = 100;
 
@@ -637,7 +647,9 @@ impl Game {
         {
             self.music_timer -= dt;
             if self.music_timer <= 0.0 {
-                a.update_music(self.world.population);
+                if let Some(track) = a.update_music(self.world.population) {
+                    log_started_music(&track);
+                }
                 self.music_timer = 5.0;
             }
         }

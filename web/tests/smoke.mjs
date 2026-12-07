@@ -11,7 +11,11 @@ if (!BASE.startsWith("/") || !BASE.endsWith("/")) {
     console.error("FAIL: SMOKE_BASE must start and end with '/' (got " + BASE + ")");
     process.exit(1);
 }
-const PORT = 8765;
+// The port is not pinned: the OS picks a free one and `run()` reads it back. The worktree
+// is shared with concurrent runs of this same page, and a fixed port either fails the
+// listen with EADDRINUSE (and then there is no page at all) or answers this run's requests
+// from the other run's server.
+let PORT = 0;
 // `direct` starts mission 3 through `?mission=3` as soon as the files are mounted; `menu`
 // walks the main menu with real clicks. Empty (the default) keeps the old run.
 const MISSION_MODE = (process.env.SMOKE_MISSION ?? "").trim();
@@ -58,7 +62,18 @@ if (HEADED_RAW !== "" && !HEADED) {
 const TRACE_FILE = (process.env.SMOKE_TRACE ?? "").trim();
 const TRACE = TRACE_FILE !== "";
 
-const DIRECT = MISSION_MODE === "direct";const MENU = MISSION_MODE === "menu" || SAVES || SOAK || TRACE;
+const DIRECT = MISSION_MODE === "direct";
+// `SMOKE_NEXT=1` plays a family's history through four won missions (web-next-mission):
+// each city is won with the `Pharaohs Tomb` cheat, the run goes through the victory
+// screens and the next briefing to the next city, and a watchdog fails it when the page
+// stops answering for 5 s. It walks the menu from the first page, so it runs on its own.
+const NEXT_RAW = (process.env.SMOKE_NEXT ?? "").trim();
+if (NEXT_RAW !== "" && NEXT_RAW !== "1") {
+    console.error("FAIL: SMOKE_NEXT must be 1 or unset (got " + NEXT_RAW + ")");
+    process.exit(1);
+}
+const NEXT = NEXT_RAW === "1";
+const MENU = MISSION_MODE === "menu" || SAVES || SOAK || TRACE || NEXT;
 // `intro` plays the original's intro movie in the browser and skips it with Escape.
 const MOVIE_MODE = (process.env.SMOKE_MOVIE ?? "").trim();
 if (!["", "intro"].includes(MOVIE_MODE)) {
@@ -184,6 +199,11 @@ if (TRACE && (MISSION_MODE !== "" || SAVES || INTRO || WRAP !== "" || REMEMBER |
     console.error("FAIL: SMOKE_TRACE runs on its own, with no SMOKE_MISSION, SMOKE_SAVES, SMOKE_MOVIE, SMOKE_WRAP, SMOKE_REMEMBER, SMOKE_VIEWPORT, SMOKE_PICK or SMOKE_SYNCREAD");
     process.exit(1);
 }
+// The next-mission run walks the whole family history from the menu, so it runs alone.
+if (NEXT && (MISSION_MODE !== "" || SAVES || SOAK || TRACE || INTRO || WRAP !== "" || REMEMBER || (VIEWPORT?.length ?? 0) > 0 || PICK_MODE || SYNCREAD || RIGHTCLICK || CURSOR)) {
+    console.error("FAIL: SMOKE_NEXT runs on its own, with no other SMOKE_* mode");
+    process.exit(1);
+}
 
 // Every request the page made, so a missing file shows up instead of hiding
 // behind a blank page.
@@ -246,6 +266,34 @@ const server = http.createServer(createHandler());
 const consoleMessages = [];
 let browser, page;
 
+/**
+ * Ends the run on an error that escaped its step. Node's own behaviour is a stack trace and
+ * then a process that hangs on the server it is still listening on, so the run is killed by
+ * its timeout and the log never says why it died. This prints the FAIL line the check reads,
+ * closes what the run opened, and exits 1.
+ */
+function escaped(what) {
+    return (error) => {
+        const first = String((error && error.message) || error).split("\n")[0];
+        console.error("FAIL: " + what + ": " + first);
+        process.exitCode = 1;
+        for (const line of consoleMessages.filter((m) => m.includes("osiris web: ")).slice(-12)) {
+            console.error("  " + line.replace(/^\[\w\] /, ""));
+        }
+        const done = () => {
+            try { server.close(); } catch { /* already closed */ }
+            process.exit(1);
+        };
+        Promise.resolve()
+            .then(() => (page ? page.close() : null))
+            .then(() => (browser ? browser.close() : null))
+            .catch(() => {})
+            .then(done, done);
+    };
+}
+process.on("uncaughtException", escaped("the run threw"));
+process.on("unhandledRejection", escaped("a step of the run rejected"));
+
 /** Recursively collect all file paths under `root`. */
 function walk(root, dir) {
     /** @type {string[]} */
@@ -291,7 +339,18 @@ function stageFiles(osirisData, relPaths, wrap = "") {
 async function clickMenuTo(prefix, pageName, { last = false, ms = 15_000 } = {}) {
     for (let tries = 0; tries < 3; tries += 1) {
         const from = consoleMessages.length;
-        await clickMenu(prefix, last);
+        try {
+            await clickMenu(prefix, last);
+        } catch (error) {
+            // `clickMenu` throws when the page has no such button, and a page that is gone
+            // has none. Report it as this run's FAIL, not as an error that ends the process.
+            console.error(
+                "FAIL: the menu had no " + JSON.stringify(prefix) + " button: " +
+                String((error && error.message) || error).split("\n")[0]
+            );
+            process.exitCode = 1;
+            return false;
+        }
         if (await waitPage(pageName, ms, from)) return true;
     }
     return false;
@@ -1234,6 +1293,557 @@ async function settleCity(maxTries = 12) {
     return { ok: Boolean(state && state.idle && !state.paused), escapes: maxTries };
 }
 
+// ── SMOKE_NEXT: winning a mission and starting the next city (web-next-mission) ──
+//
+// The bug behind this run (GUL-2908): after a mission is won the next mission's screen
+// shows and the page stops answering, so the tab is killed as an OOM. `start` logs
+// `osiris web: city <m> started` as its last line, so the freeze comes after it: the next
+// briefing over the city, the first tick, the first draw, or memory. The run below turns a
+// month in every city, wins four of them, and asks the page for its clock all the way
+// through, because only a page that answers proves the game is still alive.
+//
+// Sound is on for the whole walk (web-next-mission, GUL-2929: the next city starts its
+// music without freezing the page). A new city plays its `music.txt` track, so the game
+// has to say which track it started: the run requires an `osiris web: music <file>` line
+// after every city it starts, with the page's `AudioContext` running. That line is the
+// observable this work order adds, because a test has no ears: without it a city whose
+// music never started looks exactly like a silent one. `osiris web: city <n> music <file>`
+// and `osiris web: track <file>` are read as the same line.
+
+/** The longest the page may take to answer before it counts as frozen. */
+const WATCHDOG_MS = 5_000;
+/** How often the watchdog asks. */
+const WATCHDOG_EVERY_MS = 2_000;
+/** The city the run has to reach and turn a month in. */
+const LAST_CITY = 4;
+/** How long one step of the walk may take before the run gives up, in ms. */
+const NEXT_STEP_MS = 300_000;
+/**
+ * How long the new city's briefing stays on screen before the run closes it, in ms. The
+ * owner's crash record (GUL-2908) ends at `page briefing`, `city 4 started` and then
+ * nothing, so the freeze belongs to the briefing standing over the new city; closing it
+ * in the same frame hides that state instead of testing it.
+ */
+const BRIEFING_DWELL_MS = 15_000;
+/**
+ * How long a new city may take to start its music, in ms. The track is picked on the first
+ * ticks, so a city still silent after a minute never started one at all.
+ */
+const MUSIC_WAIT_MS = 60_000;
+
+/**
+ * SMOKE_NEXT=1: begin a new family's history and walk it from its first city to city 4.
+ * Every city turns a month at the fastest speed and starts its music; each of the first
+ * four is won with the `Pharaohs Tomb` cheat, and the run then goes through the victory
+ * screens and the next briefing to the next city. A watchdog asks the page for its clock
+ * every 2 s and races the answer against 5 s over the whole walk.
+ */
+async function runNextMission() {
+    // The same menu walk the other mission runs use: a new family called `Next`, its family
+    // history, the first mission's briefing and the click that starts its city.
+    if (!(await enterFirstMission("Next"))) {
+        if (process.exitCode !== 1) nextFail("the menu never walked to the first city");
+        return;
+    }
+
+    const watchdog = startWatchdog();
+    try {
+        let city = await waitCityStart(watchdog, -1);
+        if (!city) return;
+        for (;;) {
+            if (!(await playCityMonth(watchdog, city))) return;
+            // The city is running now, so its music belongs to it: with sound on, every
+            // city of the family, including the fourth, plays a track of its own.
+            if (!(await hearCityMusic(watchdog, city))) return;
+            if (city.mission >= LAST_CITY) break;
+            if (!(await winCity(watchdog, city))) return;
+            city = await goOnThroughScreens(watchdog, city);
+            if (!city) return;
+        }
+        if (watchdog.frozen || process.exitCode === 1) return;
+        console.log(
+            "osiris web: next mission OK (cities 0-" + city.mission + ", music in every one, " +
+            "longest answer " + Math.round(watchdog.longest) + " ms)"
+        );
+    } finally {
+        watchdog.stop();
+    }
+}
+
+/** Fails the run with `reason` and returns null, so a caller can `if (!x) return;`. */
+function nextFail(reason) {
+    console.error("FAIL: " + reason);
+    // The last lines the game logged, so a run that stopped somewhere unexpected says where.
+    const tail = consoleMessages.filter((m) => m.includes("osiris web: ")).slice(-12);
+    for (const line of tail) console.error("  " + line.replace(/^\[\w\] /, ""));
+    process.exitCode = 1;
+    return null;
+}
+
+/** The last `osiris web: city <m> started` line, with the index it was logged at. */
+function lastCityStart() {
+    for (let i = consoleMessages.length - 1; i >= 0; i -= 1) {
+        const hit = /osiris web: city (\d+) started/.exec(consoleMessages[i]);
+        if (hit) return { mission: Number(hit[1]), index: i };
+    }
+    return null;
+}
+
+/**
+ * Every `osiris web: music <file>` line logged after the `from`th console line. The app
+ * logs one each time it starts a track, which is how a run hears a city's music at all
+ * (web-next-mission); `osiris web: city <n> music <file>` is accepted as well.
+ */
+function musicAfter(from) {
+    const tracks = [];
+    for (const message of consoleMessages.slice(from + 1)) {
+        // `music <file>`, `city <n> music <file>` and `track <file>` all say the same thing.
+        const hit = /osiris web: (?:(?:city \d+ )?music|track) (\S+)/.exec(message);
+        if (hit) tracks.push(hit[1]);
+    }
+    return tracks;
+}
+
+/** The page's AudioContext state: "running", "suspended", "closed", "none" or "missing". */
+function audioState() {
+    return page.evaluate(() => (globalThis.osirisAudio ? globalThis.osirisAudio.state() : "missing"));
+}
+
+/** The last `osiris web: page <name>` line logged after the `from`th console line. */
+function lastPageAfter(from) {
+    for (let i = consoleMessages.length - 1; i > from; i -= 1) {
+        const hit = /osiris web: page (\w+)/.exec(consoleMessages[i]);
+        if (hit) return hit[1];
+    }
+    return null;
+}
+
+/** The movie the page is playing, from its `started` line with no `done` after it. */
+function playingMovie() {
+    for (let i = consoleMessages.length - 1; i >= 0; i -= 1) {
+        const started = /osiris web: movie (\S+) started/.exec(consoleMessages[i]);
+        if (started) return started[1];
+        if (/osiris web: movie (\S+) done/.test(consoleMessages[i])) return null;
+    }
+    return null;
+}
+
+/** Every month the city that started at the `from`th console line has turned since. */
+function monthsAfter(from) {
+    const months = [];
+    for (const message of consoleMessages.slice(from + 1)) {
+        const hit = /osiris web: city month (\d+)/.exec(message);
+        if (hit) months.push(Number(hit[1]));
+    }
+    return months;
+}
+
+/** The last line the game itself logged, for a failure that has to say where it stopped. */
+function lastGameLine() {
+    for (let i = consoleMessages.length - 1; i >= 0; i -= 1) {
+        if (consoleMessages[i].includes("osiris web: ")) return consoleMessages[i].replace(/^\[\w\] /, "");
+    }
+    return "(no game log line)";
+}
+
+/**
+ * The freeze watchdog: asks the page for `performance.now()` every 2 s and races the
+ * answer against 5 s. A frozen main thread never answers the evaluation, so a page that
+ * has stopped is reported as a FAIL that names the game's last line, and the run stops
+ * instead of waiting out a Playwright timeout. `longest` is the slowest answer seen, and
+ * the OK line prints it.
+ */
+function startWatchdog() {
+    let froze = () => {};
+    const watchdog = {
+        frozen: false,
+        longest: 0,
+        stop: () => {},
+        /* Resolved once, when the page has frozen; never otherwise. */
+        freeze: new Promise((resolve) => {
+            froze = resolve;
+        }),
+    };
+    /** Reports the page as gone once, naming the game's last line. */
+    const stopped = (reason) => {
+        watchdog.frozen = true;
+        console.error("FAIL: the page stopped answering after " + lastGameLine() + "; " + reason);
+        process.exitCode = 1;
+        froze();
+    };
+    const probe = async () => {
+        const began = Date.now();
+        let answer;
+        try {
+            answer = await Promise.race([
+                page.evaluate(() => performance.now()),
+                new Promise((resolve) => setTimeout(() => resolve(null), WATCHDOG_MS)),
+            ]);
+        } catch (error) {
+            // A renderer that was killed (the owner's tab died of a CHECK) or a page that
+            // went away rejects instead of hanging. It is just as gone, so it fails the run
+            // with the first line of the error rather than ending the watch silently.
+            stopped("the page went away: " + String(error.message).split("\n")[0]);
+            return;
+        }
+        const took = Date.now() - began;
+        if (answer === null) {
+            stopped("no answer in " + WATCHDOG_MS / 1000 + " s");
+            return;
+        }
+        watchdog.longest = Math.max(watchdog.longest, took);
+        timer = setTimeout(probe, WATCHDOG_EVERY_MS);
+    };
+    let timer = setTimeout(probe, WATCHDOG_EVERY_MS);
+    watchdog.stop = () => clearTimeout(timer);
+    return watchdog;
+}
+
+/**
+ * Waits for `work`, but gives up as soon as the watchdog says the page froze. Returns
+ * null when the page stopped, so every step of the walk ends the run the same way. The
+ * pending promise keeps a no-op catch: once the browser is closed it rejects, and that
+ * must not crash node after the report is written.
+ */
+async function raceFreeze(watchdog, work) {
+    const pending = Promise.resolve(work);
+    pending.catch(() => {});
+    try {
+        return await Promise.race([pending, watchdog.freeze.then(() => null)]);
+    } catch (error) {
+        // A step that throws (a page that went away under an evaluate, a menu with no such
+        // button) is a dead run, and it has to read as one instead of as a stack trace.
+        return nextFail("a step of the walk threw: " + String((error && error.message) || error).split("\n")[0]);
+    }
+}
+
+/**
+ * Waits for an `osiris web: city <m> started` line after the `from`th console line (`-1`
+ * for any of them) and returns it with the index it was logged at. A mission opens its
+ * messages as it starts and the game stands still while one is up, so Escape closes what
+ * is up, as a player does. Returns null when the page stopped (the watchdog has already
+ * failed the run) or no city started in `NEXT_STEP_MS`.
+ */
+async function waitCityStart(watchdog, from = -1) {
+    const deadline = Date.now() + NEXT_STEP_MS;
+    while (Date.now() < deadline) {
+        const panic = panicLine();
+        if (panic) {
+            console.error("FATAL: wasm panic detected: " + panic);
+            process.exitCode = 1;
+            return null;
+        }
+        const started = lastCityStart();
+        if (started && started.index > from) return started;
+        const settled = await raceFreeze(watchdog, settleCity());
+        if (!settled) return null;
+        if (!settled.ok) await page.keyboard.press("Escape");
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+    }
+    return nextFail(
+        "no city started within " + NEXT_STEP_MS / 1000 + " s; the page is " +
+        lastPageAfter(from) + " and the last line is " + lastGameLine()
+    );
+}
+
+/**
+ * Turns one month in the city that just started, at the fastest speed, and returns true
+ * when the month line is there. The opening briefing and any message stop the clock, so
+ * Escape closes whatever is up, as a player does; a page that stops answering ends the run.
+ */
+async function playCityMonth(watchdog, city) {
+    // The briefing stands over the new city, as it did when the page froze; leave it up.
+    if (!(await watchBriefing(watchdog, city))) return null;
+    // The click gives the canvas the keyboard, and the speed ladder's top is eleven `]`s.
+    const origin = await raceFreeze(watchdog, canvasOrigin());
+    if (!origin) return null;
+    await page.mouse.click(origin.left + 640, origin.top + 384);
+    for (let i = 0; i < SPEED_STEPS; i += 1) await page.keyboard.press("BracketRight");
+
+    const deadline = Date.now() + NEXT_STEP_MS;
+    let escapes = 0;
+    while (Date.now() < deadline) {
+        const panic = panicLine();
+        if (panic) {
+            console.error("FATAL: wasm panic detected: " + panic);
+            process.exitCode = 1;
+            return null;
+        }
+        const months = monthsAfter(city.index);
+        if (months.length > 0) {
+            console.log(
+                "osiris web: city " + city.mission + " turned month " + months[0] +
+                " (" + escapes + " Escapes)"
+            );
+            return true;
+        }
+        const settled = await raceFreeze(watchdog, settleCity());
+        if (!settled) return null;
+        if (!settled.ok) {
+            await page.keyboard.press("Escape");
+            escapes += 1;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+    }
+    return nextFail("city " + city.mission + " did not turn a month in " + NEXT_STEP_MS / 1000 + " s");
+}
+
+/**
+ * Waits for the city's music: the game has to log `osiris web: music <file>` after the city
+ * started, name a music file, and have the page's `AudioContext` running, because a
+ * suspended context plays nothing whatever the game hands it. Returns true when the city is
+ * making music, false when the run has already failed (the watchdog, or a failure here).
+ */
+async function hearCityMusic(watchdog, city) {
+    const deadline = Date.now() + MUSIC_WAIT_MS;
+    while (Date.now() < deadline) {
+        // A track the game could not open (`osiris-audio: could not play <path>`) is not
+        // music, whatever the game says it started; web-sound's own check fails on it too.
+        const broken = consoleMessages
+            .slice(city.index + 1)
+            .find((m) => m.includes("osiris-audio: could not play"));
+        if (broken) {
+            nextFail(
+                "city " + city.mission + " could not play its music: " +
+                broken.replace(/^\[\w\] /, "")
+            );
+            return false;
+        }
+        const tracks = musicAfter(city.index);
+        if (tracks.length > 0) {
+            const track = tracks[tracks.length - 1];
+            if (!/\.(mp3|wav|ogg)$/i.test(track)) {
+                nextFail(
+                    "city " + city.mission + " started its music as " + JSON.stringify(track) +
+                    ", which is not a music file"
+                );
+                return false;
+            }
+            // Sound has to be on for that track, not only reported: a suspended or closed
+            // context plays nothing, and `none` means the page never opened one at all, so
+            // AC-1's "with sound on" is the page's AudioContext running.
+            const state = await raceFreeze(watchdog, audioState());
+            if (!state) return false;
+            if (state !== "running") {
+                nextFail(
+                    "city " + city.mission + " started " + track + " but the page's " +
+                    "AudioContext is " + JSON.stringify(state) + ", so sound is not on"
+                );
+                return false;
+            }
+            console.log(
+                "osiris web: city " + city.mission + " music " + track +
+                " (" + tracks.length + " track line(s) since it started, sound " + state + ")"
+            );
+            return true;
+        }
+        if (!(await raceFreeze(watchdog, cityStateJson()))) return false;
+        await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    nextFail(
+        "city " + city.mission + " never started its music: no 'osiris web: music <file>' " +
+        "line in " + MUSIC_WAIT_MS / 1000 + " s after it started, with sound on (the page's " +
+        "AudioContext is " + JSON.stringify(await audioStateQuiet()) + ")"
+    );
+    return false;
+}
+
+/** `audioState()`, for a failure message: a page that is gone has no answer either. */
+async function audioStateQuiet() {
+    try {
+        return await audioState();
+    } catch (error) {
+        return "unknown";
+    }
+}
+
+/**
+ * Leaves the new city's briefing on screen for `BRIEFING_DWELL_MS`, asking the page for its
+ * clock all the way through. The owner's freeze happened with this screen up and nothing
+ * pressed, so a run that closes it at once never stands where he stood. Returns false when
+ * the page stopped (the watchdog has already failed the run).
+ */
+async function watchBriefing(watchdog, city) {
+    console.log(
+        "osiris web: city " + city.mission + "'s briefing stays up for " +
+        BRIEFING_DWELL_MS / 1000 + " s"
+    );
+    const deadline = Date.now() + BRIEFING_DWELL_MS;
+    while (Date.now() < deadline) {
+        const panic = panicLine();
+        if (panic) {
+            console.error("FATAL: wasm panic detected: " + panic);
+            process.exitCode = 1;
+            return false;
+        }
+        if (!(await raceFreeze(watchdog, cityStateJson()))) return false;
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+    }
+    return true;
+}
+
+/**
+ * Wins the city on the spot with the original's cheat box: Ctrl+Alt+C, the code, Enter. The
+ * cheat queues the victory message, so a city that stays idle for 20 s did not get it, and
+ * the walk cannot go on. Returns the state it saw, or null when the run has already failed.
+ */
+async function winCity(watchdog, city) {
+    await page.keyboard.press("Control+Alt+KeyC");
+    await page.keyboard.type("Pharaohs Tomb", { delay: 20 });
+    await page.keyboard.press("Enter");
+    console.log("osiris web: won city " + city.mission + " with the Pharaohs Tomb cheat");
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline) {
+        const state = await raceFreeze(watchdog, cityStateJson());
+        if (!state) return null;
+        if (state.messages > 0 || !state.idle) return state;
+        await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    return nextFail(
+        "the Pharaohs Tomb cheat did not win city " + city.mission +
+        "; the city stayed idle with no message for 20 s, state " + (await cityStateQuiet())
+    );
+}
+
+/** `cityState()`, as text, for a failure message: a page that is gone has no state. */
+async function cityStateQuiet() {
+    try {
+        return await cityState();
+    } catch (error) {
+        return "(the page did not answer: " + String((error && error.message) || error).split("\n")[0] + ")";
+    }
+}
+
+/** The movie the walk has already skipped, so one Escape storm is not mistaken for the game. */
+let skippedMovie = null;
+
+/**
+ * Skips the movie that is playing, once per movie, and says whether it did. Pressing Escape
+ * over and over across one movie is not what a player does to it.
+ */
+async function skipMovie() {
+    const movie = playingMovie();
+    if (!movie || movie === skippedMovie) return false;
+    skippedMovie = movie;
+    await page.keyboard.press("Escape");
+    console.log("osiris web: skipped the movie " + movie);
+    return true;
+}
+
+/**
+ * Waits for the menu page to report a button whose action starts with `prefix`. The buttons
+ * are recorded as a page draws, so a page that has just opened can still report the one
+ * before it for a while; a movie that starts meanwhile is skipped once, as a player would.
+ */
+async function waitButton(watchdog, prefix, ms = 60_000) {
+    const deadline = Date.now() + ms;
+    let seen = [];
+    while (Date.now() < deadline) {
+        const buttons = await raceFreeze(watchdog, menuButtons());
+        if (!buttons) return false;
+        seen = buttons;
+        if (buttons.some((b) => b.action.startsWith(prefix))) return true;
+        if (skipMovie()) await new Promise((resolve) => setTimeout(resolve, 1_000));
+        await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    return nextFail(
+        "no " + JSON.stringify(prefix) + " button appeared within " + ms / 1000 +
+        " s; the page has " + JSON.stringify(seen.map((b) => b.action))
+    );
+}
+
+/** Clicks a menu button whose action starts with `prefix`, through the freeze race. */
+async function clickButton(watchdog, prefix, last = false) {
+    const from = consoleMessages.length;
+    try {
+        await raceFreeze(watchdog, clickMenu(prefix, last));
+    } catch (error) {
+        return nextFail("the menu had no " + JSON.stringify(prefix) + " button: " + error.message);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    console.log("osiris web: clicked " + prefix + " (from console line " + from + ")");
+    return true;
+}
+
+/**
+ * Goes from the won city to the next one: the victory screens, the briefing, a period's
+ * campaign window and its opening movie. Returns the next city, or null when the page
+ * stopped answering or the campaign went somewhere this run cannot follow.
+ */
+async function goOnThroughScreens(watchdog, city) {
+    const deadline = Date.now() + NEXT_STEP_MS;
+    let onto = null;
+    while (Date.now() < deadline) {
+        if (watchdog.frozen) return null;
+        const panic = panicLine();
+        if (panic) {
+            console.error("FATAL: wasm panic detected: " + panic);
+            process.exitCode = 1;
+            return null;
+        }
+        const started = lastCityStart();
+        if (started && started.index > city.index) return started;
+
+        // The period's opening movie plays over the next briefing; a player skips it.
+        if (await skipMovie()) continue;
+
+        const on = lastPageAfter(city.index);
+        if (on !== onto) {
+            // One line per page the walk lands on, so a stuck run says where it stopped.
+            console.log("osiris web: after city " + city.mission + " the page is " + on);
+            onto = on;
+        }
+        if (on === "briefing") {
+            if (!(await waitButton(watchdog, "ToCity"))) return null;
+            if (!(await clickButton(watchdog, "ToCity"))) return null;
+            continue;
+        }
+        if (on === "periods" || on === "historyperiods") {
+            if (!(await waitButton(watchdog, "Go(Campaign)"))) return null;
+            if (!(await clickButton(watchdog, "Go(Campaign)"))) return null;
+            continue;
+        }
+        if (on === "campaign") {
+            // Every mission of `campaign.txt` is a row, so the next city is the row after the
+            // one just won: city <n> is mission <n>.
+            const nextMission = "Choose(Mission(" + (city.mission + 1) + "))";
+            if (!(await waitButton(watchdog, nextMission))) return null;
+            if (!(await clickButton(watchdog, nextMission))) return null;
+            if (!(await waitButton(watchdog, "Choose(StartMission)"))) return null;
+            if (!(await clickButton(watchdog, "Choose(StartMission)"))) return null;
+            continue;
+        }
+        if (on === "main") {
+            // A won city drops the player back on the family's menu, and "Choose a Mission"
+            // is the way on from there (menu.rs, the Main page's second item).
+            if (!(await waitButton(watchdog, "Go(HistoryPeriods)"))) return null;
+            if (!(await clickButton(watchdog, "Go(HistoryPeriods)"))) return null;
+            continue;
+        }
+        if (on === "family" || on === "newfamily") {
+            return nextFail(
+                "the campaign went back to the " + on + " page after winning city " +
+                city.mission + " instead of starting the next one"
+            );
+        }
+
+        // Still over the city: the victory screens are messages, and Escape reads them.
+        const state = await raceFreeze(watchdog, cityStateJson());
+        if (!state) return null;
+        if (!state.idle && !state.confirm) {
+            await page.keyboard.press("Escape");
+            await new Promise((resolve) => setTimeout(resolve, 1_000));
+            continue;
+        }
+        // Nothing to read and nothing to click: the app moves on at its next frame.
+        await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    return nextFail(
+        "no next city started within " + NEXT_STEP_MS / 1000 + " s after winning city " +
+        city.mission + " (page " + lastPageAfter(city.index) + ")"
+    );
+}
+
 /**
  * SMOKE_TRACE=<file>: the soak run's setup (the menu walk to the first mission, the fastest
  * speed, the app's own fps and frame lines) and then 20 s of the running city recorded as a
@@ -2080,7 +2690,10 @@ async function runIntroMovie() {
 }
 
 async function run() {
-    await new Promise((resolve) => server.listen(PORT, resolve));
+    // `0` lets the OS pick a free port, which is then read back for the page and the probes.
+    await new Promise((resolve) => server.listen(0, resolve));
+    PORT = server.address().port;
+    console.log("osiris web: serving " + WEB_DIR + " on port " + PORT);
 
     /**
      * Ask the server for `rawPath` exactly as written, with no URL cleaning on the
@@ -2156,6 +2769,14 @@ async function run() {
             // The menu's page changes are printed as they happen, so a failed walk of the
             // menu shows where it went instead of only where it stopped.
             if (line.includes("osiris web: page ")) console.log("osiris web: saw " + line);
+        });
+
+        // A renderer that dies is the owner's OOM: the page is gone, and every click and
+        // evaluate after it fails as "Target crashed". Say it once, with the game's own last
+        // line, so a dead run reports that instead of only the timeout it then hit.
+        page.on("crash", () => {
+            console.error("FAIL: the page crashed (Chrome's renderer died) after " + lastGameLine());
+            process.exitCode = 1;
         });
 
         try {
@@ -2684,6 +3305,11 @@ async function run() {
                 return;
             }
 
+            if (NEXT) {
+                await runNextMission();
+                return;
+            }
+
             if (SOAK) {
                 await runSoakMission();
                 return;
@@ -2789,6 +3415,10 @@ async function run() {
                 await page.screenshot({ path: "/tmp/osiris-web-menu.png", fullPage: false });
                 console.log("osiris web: screenshot written to /tmp/osiris-web-menu.png");
             }
+        } else if (NEXT) {
+            // A city cannot be started, let alone won, without the install's files.
+            console.error("FAIL: SMOKE_NEXT needs game data (set OSIRIS_DATA to a Pharaoh install)");
+            process.exitCode = 1;
         }
     } finally {
         // Every flow starts the game, so the page's gfx line is here by now. A GPU run

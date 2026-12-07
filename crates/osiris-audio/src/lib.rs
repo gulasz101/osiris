@@ -175,6 +175,15 @@ impl Audio {
         }
     }
 
+    /// Forgets the tune that is playing, so the next [`Audio::update_music`] picks a new one
+    /// even when the old tune still fits the population bracket. A new city wants music of its
+    /// own; unlike [`Audio::stop_music`] this leaves the player alone, so the track is swapped
+    /// by [`Inner::start_music_locked`] without a skip left waiting for the new track.
+    pub fn forget_music(&self) {
+        let Some(inner) = &self.inner else { return };
+        *inner.music_current.lock().unwrap() = None;
+    }
+
     /// Stops music playback immediately.
     pub fn stop_music(&self) {
         let Some(inner) = &self.inner else { return };
@@ -295,7 +304,12 @@ impl Inner {
                 // for the stopped source to leave the queue, and on the web that source
                 // only leaves from the audio callback, which runs on the main thread the
                 // wait just blocked. The page froze 5 s into the next city (web-next-mission).
-                let replacing = current.is_some();
+                //
+                // Ask the player, not `current`, whether there is a tune to skip: the track
+                // can end on its own, and `skip_one` acts on the queue as it is when it is
+                // called, so skipping after appending into an empty player would skip the
+                // source just added and leave the city silent (web-next-mission).
+                let replacing = !self.music_player.empty();
                 self.music_player.append(source);
                 if replacing {
                     self.skip_music_locked();

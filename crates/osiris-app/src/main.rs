@@ -828,10 +828,12 @@ impl App {
         let (Some(gfx), Some(images)) = (self.gfx.as_mut(), self.images.clone()) else { return };
         world.rules = load_rules();
         // A new city is a new tune: the last city's track may still fit this one's population
-        // bracket, so without stopping it the game would keep playing it and the new city
-        // would never start music of its own (web-next-mission).
+        // bracket, so without forgetting it the game would keep playing it and the new city
+        // would never start music of its own (web-next-mission). `forget_music` clears the
+        // choice only; the old track is skipped when its replacement is appended, so no skip
+        // is left in the player for the new city's first track to fall into.
         if let Some(a) = &self.audio {
-            a.stop_music();
+            a.forget_music();
         }
         #[cfg(target_arch = "wasm32")]
         {

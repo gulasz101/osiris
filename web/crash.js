@@ -1,11 +1,12 @@
 // web/crash.js — the record the page keeps in localStorage while it plays, and the report it
 // offers to download on the next load after a freeze, a closed tab or a panic.
 //
-// The record is small on purpose: the last MAX_LINES log lines, the game state at the last
-// heartbeat (every HEARTBEAT_MS), and the panic when there was one. It is written while the
-// game plays, so a page that is killed — a frozen tab, a closed browser, a wasm abort — leaves
-// enough behind for the next load to say what happened. A page that closed the game has
-// `running: false` and gives no report.
+// The record is small on purpose: the last MAX_LINES log lines, each stamped with the
+// milliseconds since the visit started, the game state at the last heartbeat (every
+// HEARTBEAT_MS), and the panic when there was one. It is written while the game plays, so a
+// page that is killed — a frozen tab, a closed browser, a wasm abort — leaves enough behind for
+// the next load to say what happened. A page that closed the game has `running: false` and
+// gives no report.
 //
 // Nothing here touches the browser unless it is handed one: main.js gives it `localStorage`,
 // the clock and the timer, and web/tests/crash-test.mjs gives it a Map, a clock it moves by
@@ -81,6 +82,30 @@ function reportText(session, at, lines) {
     for (const line of lines) out.push(line);
     out.push("");
     return out.join("\n");
+}
+
+/**
+ * The screen and mission a log line names, or `prev` unchanged when it names neither. The game
+ * logs `osiris web: page <name>` on each menu page and `osiris web: city <m> started` when a
+ * city begins (`<m>` is a mission number or `map`), so the record can follow the game and not
+ * stay on the loading step it started from.
+ *
+ * @param {{stage: unknown, mission: unknown}|null} prev - the screen and mission so far.
+ * @param {unknown} text - one log line, as `main.js` gives it (`"log: osiris web: ..."`).
+ * @returns {{stage: unknown, mission: unknown}} the new state, or `prev` when the line says
+ *   nothing about the screen.
+ */
+export function stateFromLine(prev, text) {
+    const line = String(text);
+    const mission0 = prev && typeof prev === "object" ? prev.mission : null;
+    const city = /osiris web: city (\S+) started/.exec(line);
+    if (city) {
+        const mission = city[1] === "map" ? "map" : Number(city[1]);
+        return { stage: "city", mission: Number.isNaN(mission) ? city[1] : mission };
+    }
+    const page = /osiris web: page (\S+)/.exec(line);
+    if (page) return { stage: "page " + page[1], mission: mission0 };
+    return prev;
 }
 
 /**
@@ -164,10 +189,13 @@ export function createCrash({
         timer = setTimer(() => beat(stateAtBeat()), HEARTBEAT_MS);
     }
 
-    /** Keep one log line; the record holds the last MAX_LINES of them. */
+    /**
+     * Keep one log line, stamped with the milliseconds since the visit started, so a freeze can
+     * be told from a slow loop; the record holds the last MAX_LINES of them.
+     */
     function line(text) {
         if (!session) return;
-        session.lines.push(String(text));
+        session.lines.push("+" + (now() - session.startedAt) + " " + String(text));
         if (session.lines.length > MAX_LINES) session.lines.splice(0, session.lines.length - MAX_LINES);
         write();
     }
